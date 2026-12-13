@@ -4,6 +4,7 @@ import { AuthToolsPage } from "./features/auth/AuthToolsPage";
 import { AiSettingsPage } from "./features/ai/AiSettingsPage";
 import { CryptoEncodePage } from "./features/crypto/CryptoEncodePage";
 import { DevTextPage } from "./features/dev_text/DevTextPage";
+import { DocsPage } from "./features/docs/DocsPage";
 import { InboxPage } from "./features/inbox/InboxPage";
 import { ImageToolsPage } from "./features/images/ImageToolsPage";
 import { JobsPage } from "./features/jobs/JobsPage";
@@ -24,6 +25,7 @@ function parseHashState(): { view: ActiveView; networkTab: NetworkSubTab } {
   if (hash === "text") return { view: "text", networkTab: "ports" };
   if (hash === "images") return { view: "images", networkTab: "ports" };
   if (hash === "media") return { view: "media", networkTab: "ports" };
+  if (hash === "docs") return { view: "docs", networkTab: "ports" };
   if (hash === "network/lan-drop") return { view: "network", networkTab: "lan-drop" };
   if (hash === "network") return { view: "network", networkTab: "ports" };
   if (hash === "jobs") return { view: "jobs", networkTab: "ports" };
@@ -75,6 +77,8 @@ export function App() {
         selectView("images");
       } else if (toolId === "youtube-media") {
         selectView("media");
+      } else if (toolId === "pdf-docx") {
+        selectView("docs");
       } else if (toolId === "port-inspector") {
         selectView("network", undefined);
       } else if (toolId === "lan-drop") {
@@ -105,6 +109,7 @@ export function App() {
         {activeView === "text" && <DevTextPage />}
         {activeView === "images" && <ImageToolsPage />}
         {activeView === "media" && <MediaPage />}
+        {activeView === "docs" && <DocsPage />}
         {activeView === "network" && <NetworkPage initialSubTab={networkTab} />}
         {activeView === "jobs" && <JobsPage />}
         {activeView === "ai" && <AiSettingsPage />}

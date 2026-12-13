@@ -28,7 +28,7 @@ Pengembangan dilakukan bertahap: satu fitur kecil per iterasi, disertai `cargo t
 - [x] **Media & Creative Utilities** — ekstrak audio, kompres video ke target ukuran (two-pass), potong video, video-to-GIF, image sequence → MP4 via `ffmpeg`.
 
 ## Fase 4 — Konversi Dokumen, `markitdown-rs` & Discovery Inbox
-- [ ] **PDF ↔ DOCX & Cross-Format** — dua mode: *Layout* (LibreOffice headless `soffice` & Pandoc) dan *Struktur* (AI vision → Markdown/JSON → validasi teks → Pandoc/DOCX).
+- [x] **PDF ↔ DOCX & Cross-Format** — dua mode: *Layout* (LibreOffice headless `soffice` & Pandoc) dan *Struktur* (AI vision → Markdown/JSON → validasi teks → Pandoc/DOCX).
 - [ ] **Markdown → PDF** — orkestrasi Typst / Pandoc untuk laporan dan dokumen rapi.
 - [ ] **Discovery Inbox (Ekspansi IG/TikTok + AI):**
   - [ ] Ekstrak caption link IG/TikTok via `yt-dlp --dump-json --skip-download` + AI extraction nama repo/skill (dengan konfirmasi user).

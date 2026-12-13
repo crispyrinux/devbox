@@ -2,6 +2,7 @@ pub mod auth_tools;
 pub mod crypto_encode;
 pub mod dev_text;
 pub mod discovery_inbox;
+pub mod docs;
 pub mod images;
 pub mod media;
 pub mod network;
@@ -101,9 +102,9 @@ pub fn tool_catalog() -> Vec<ToolMeta> {
             id: "pdf-docx",
             name: "PDF to DOCX (Layout & AI Structure)",
             category: "Documents & Files",
-            status: "planned",
+            status: "active",
             summary: "Convert PDFs via LibreOffice headless or structured vision-validated Markdown.",
-            route: None,
+            route: Some("/docs"),
         },
         ToolMeta {
             id: "markitdown-rs",
@@ -134,6 +135,7 @@ pub fn json_router() -> Router<AppState> {
         .nest("/tools/text", dev_text::router())
         .nest("/tools/images", images::json_router())
         .nest("/tools/media", media::json_router())
+        .nest("/tools/docs", docs::json_router())
         .nest("/tools/network", network::json_router())
 }
 
@@ -143,6 +145,7 @@ pub fn upload_router() -> Router<AppState> {
         .nest("/tools/qr", qr::upload_router())
         .nest("/tools/images", images::upload_router())
         .nest("/tools/media", media::upload_router())
+        .nest("/tools/docs", docs::upload_router())
         .nest("/tools/network", network::upload_router())
 }
 

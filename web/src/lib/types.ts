@@ -511,3 +511,35 @@ export type FfmpegOperation =
   | "compress"
   | "to-gif"
   | "sequence-to-mp4";
+
+export interface DocsCapabilities {
+  soffice_available: boolean;
+  soffice_version: string | null;
+  pandoc_available: boolean;
+  pandoc_version: string | null;
+  typst_available: boolean;
+  typst_version: string | null;
+  ai_backend: AiBackendKind;
+  install_hint: string;
+}
+
+export type PdfConvertMode = "layout" | "ai_structure";
+export type AiStructureOutput = "docx" | "markdown";
+
+export interface PageValidationItem {
+  page: number;
+  source_tokens: number;
+  output_tokens: number;
+  recall_pct: number;
+  jaccard_pct: number;
+  high_deviation: boolean;
+}
+
+export interface StructureValidationReport {
+  total_pages: number;
+  flagged_pages: number;
+  avg_recall_pct: number;
+  provider: string;
+  model: string;
+  pages: PageValidationItem[];
+}

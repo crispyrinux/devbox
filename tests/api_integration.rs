@@ -126,6 +126,9 @@ async fn health_and_tools_endpoints_return_expected_metadata() {
     assert!(arr
         .iter()
         .any(|t| t["id"] == "youtube-media" && t["status"] == "active"));
+    assert!(arr
+        .iter()
+        .any(|t| t["id"] == "pdf-docx" && t["status"] == "active"));
 }
 
 #[tokio::test]
@@ -1525,4 +1528,280 @@ async fn media_ffmpeg_validation_and_guardrails_work() {
     } else {
         assert_eq!(seq_resp.status(), StatusCode::OK);
     }
+}
+
+fn build_minimal_test_pdf(text: &str) -> Vec<u8> {
+    use lopdf::content::{Content, Operation};
+    use lopdf::{dictionary, Document, Object, Stream};
+
+    let mut doc = Document::with_version("1.5");
+    let pages_id = doc.new_object_id();
+    let font_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+    });
+    let resources_id = doc.add_object(dictionary! {
+        "Font" => dictionary! { "F1" => font_id },
+    });
+    let content = Content {
+        operations: vec![
+            Operation::new("BT", vec![]),
+            Operation::new("Tf", vec!["F1".into(), 12.into()]),
+            Operation::new("Td", vec![72.into(), 720.into()]),
+            Operation::new("Tj", vec![Object::string_literal(text)]),
+            Operation::new("ET", vec![]),
+        ],
+    };
+    let content_id = doc.add_object(Stream::new(
+        dictionary! {},
+        content.encode().expect("encode content"),
+    ));
+    let page_id = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+        "Contents" => content_id,
+        "Resources" => resources_id,
+    });
+    let pages = dictionary! {
+        "Type" => "Pages",
+        "Kids" => vec![page_id.into()],
+        "Count" => 1,
+    };
+    doc.objects.insert(pages_id, Object::Dictionary(pages));
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+
+    let mut out = Vec::new();
+    doc.save_to(&mut out).expect("save pdf");
+    out
+}
+
+#[tokio::test]
+async fn docs_pdf_docx_validation_and_ai_structure_pipeline_work() {
+    use axum::routing::post;
+    use tokio::net::TcpListener;
+
+    let (app, _tmp) = setup_test_app().await;
+
+    // 1. Capabilities check
+    let (cap_status, caps) =
+        send_json(&app, Method::GET, "/api/tools/docs/capabilities", None).await;
+    assert_eq!(cap_status, StatusCode::OK);
+    assert!(caps["install_hint"]
+        .as_str()
+        .unwrap_or("")
+        .contains("LibreOffice"));
+
+    // 2. Reject spoofed PDF and non-DOCX ZIP
+    let b_spoof = "----DevBoxDocsSpoofPdf";
+    let spoof_body = build_multipart_images_body(
+        b_spoof,
+        &[("mode", "layout")],
+        &[("bad.pdf", b"not a pdf signature")],
+    );
+    let spoof_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/docs/pdf-to-docx")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b_spoof}"),
+                )
+                .body(Body::from(spoof_body))
+                .expect("spoof pdf req"),
+        )
+        .await
+        .expect("spoof pdf resp");
+    assert_eq!(spoof_resp.status(), StatusCode::BAD_REQUEST);
+
+    let mut plain_zip = std::io::Cursor::new(Vec::new());
+    {
+        use std::io::Write;
+        let mut zw = zip::ZipWriter::new(&mut plain_zip);
+        zw.start_file("readme.txt", zip::write::SimpleFileOptions::default())
+            .expect("zip file");
+        zw.write_all(b"plain zip").expect("zip write");
+        zw.finish().expect("zip finish");
+    }
+    let b_bad_docx = "----DevBoxDocsBadDocx";
+    let bad_docx_body = build_multipart_images_body(
+        b_bad_docx,
+        &[],
+        &[("not-docx.docx", &plain_zip.into_inner())],
+    );
+    let bad_docx_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/docs/docx-to-pdf")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b_bad_docx}"),
+                )
+                .body(Body::from(bad_docx_body))
+                .expect("bad docx req"),
+        )
+        .await
+        .expect("bad docx resp");
+    assert_eq!(bad_docx_resp.status(), StatusCode::BAD_REQUEST);
+
+    // 3. Real 1-page PDF with AI disabled rejects ai_structure (opt-in guard)
+    let pdf_bytes = build_minimal_test_pdf("DevBox Annual Revenue Report 2026");
+    let b_disabled = "----DevBoxDocsAiOff";
+    let disabled_body = build_multipart_images_body(
+        b_disabled,
+        &[("mode", "ai_structure"), ("output_format", "markdown")],
+        &[("report.pdf", &pdf_bytes)],
+    );
+    let disabled_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/docs/pdf-to-docx")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b_disabled}"),
+                )
+                .body(Body::from(disabled_body))
+                .expect("ai off req"),
+        )
+        .await
+        .expect("ai off resp");
+    assert_eq!(disabled_resp.status(), StatusCode::BAD_REQUEST);
+
+    // 4. Configure mock OpenAI provider and run AI Structure -> Validated Markdown + Report
+    async fn mock_ai_doc_handler() -> axum::Json<Value> {
+        axum::Json(json!({
+            "model": "mock-doc-model",
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "# DevBox Annual Revenue Report 2026\n\nStructured summary."
+                }
+            }]
+        }))
+    }
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock ai doc server");
+    let port = listener.local_addr().expect("addr").port();
+    let mock_task = tokio::spawn(async move {
+        let router = axum::Router::new().route("/v1/chat/completions", post(mock_ai_doc_handler));
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let (cfg_status, _) = send_json(
+        &app,
+        Method::PUT,
+        "/api/settings/ai",
+        Some(json!({
+            "active_backend": "openai_compat",
+            "provider_preset": "custom",
+            "base_url": format!("http://127.0.0.1:{port}/v1"),
+            "model": "mock-doc-model"
+        })),
+    )
+    .await;
+    assert_eq!(cfg_status, StatusCode::OK);
+
+    let b_ai = "----DevBoxDocsAiOk";
+    let ai_body = build_multipart_images_body(
+        b_ai,
+        &[("mode", "ai_structure"), ("output_format", "markdown")],
+        &[("revenue.pdf", &pdf_bytes)],
+    );
+    let ai_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/docs/pdf-to-docx")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b_ai}"),
+                )
+                .body(Body::from(ai_body))
+                .expect("ai ok req"),
+        )
+        .await
+        .expect("ai ok resp");
+    assert_eq!(ai_resp.status(), StatusCode::OK);
+    let ai_job_raw = ai_resp
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    let ai_job: Value = serde_json::from_slice(&ai_job_raw).expect("job json");
+    let job_id = ai_job["id"].as_str().expect("job id").to_string();
+
+    // Wait via SSE stream until completed
+    let sse_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("/api/jobs/{job_id}/events"))
+                .body(Body::empty())
+                .expect("sse req"),
+        )
+        .await
+        .expect("sse resp");
+    let mut sse_body = sse_resp.into_body();
+    let mut acc = String::new();
+    while let Some(frame_res) = tokio::time::timeout(Duration::from_secs(5), sse_body.frame())
+        .await
+        .expect("sse timeout")
+    {
+        if let Ok(data) = frame_res.expect("frame").into_data() {
+            acc.push_str(&String::from_utf8_lossy(&data));
+            if acc.contains("\"status\":\"completed\"") {
+                break;
+            }
+        }
+    }
+    assert!(acc.contains("\"status\":\"completed\""));
+
+    let dl_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("/api/jobs/{job_id}/download"))
+                .body(Body::empty())
+                .expect("dl req"),
+        )
+        .await
+        .expect("dl resp");
+    assert_eq!(dl_resp.status(), StatusCode::OK);
+    let dl_bytes = dl_resp
+        .into_body()
+        .collect()
+        .await
+        .expect("bytes")
+        .to_bytes();
+    assert!(String::from_utf8_lossy(&dl_bytes).contains("# DevBox Annual Revenue Report 2026"));
+
+    let (rep_status, rep_body) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/tools/docs/jobs/{job_id}/report"),
+        None,
+    )
+    .await;
+    assert_eq!(rep_status, StatusCode::OK);
+    assert_eq!(rep_body["total_pages"], 1);
+    assert_eq!(rep_body["flagged_pages"], 0);
+    assert!(rep_body["avg_recall_pct"].as_f64().unwrap_or(0.0) >= 99.0);
+
+    mock_task.abort();
 }

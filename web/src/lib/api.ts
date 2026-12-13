@@ -1,5 +1,6 @@
 import type {
   AiSettingsResponse,
+  AiStructureOutput,
   AiTestPayload,
   AiTestResponse,
   BatchImagesResponse,
@@ -8,6 +9,7 @@ import type {
   CreateDemoJobPayload,
   CreateItemPayload,
   DiscoveryItem,
+  DocsCapabilities,
   EncodePayload,
   EncodeResponse,
   FfmpegAudioFormat,
@@ -30,6 +32,7 @@ import type {
   PasswordHashResponse,
   PasswordVerifyPayload,
   PasswordVerifyResponse,
+  PdfConvertMode,
   PortEntry,
   QrFormat,
   QrGeneratePayload,
@@ -40,6 +43,7 @@ import type {
   SqlFormatPayload,
   SqlFormatResponse,
   StartLanDropPayload,
+  StructureValidationReport,
   StructuredPayload,
   StructuredResponse,
   SystemStatusResponse,
@@ -592,4 +596,33 @@ export function enqueueFfmpegSequenceToMp4(
   form.append("crf", String(params.crf));
   form.append("file", zipFile);
   return postMediaMultipart("/api/tools/media/sequence-to-mp4", form);
+}
+
+export function fetchDocsCapabilities(): Promise<DocsCapabilities> {
+  return requestJson<DocsCapabilities>("/api/tools/docs/capabilities");
+}
+
+export function enqueuePdfToDocx(
+  file: File,
+  params: { mode: PdfConvertMode; outputFormat: AiStructureOutput }
+): Promise<JobRecord> {
+  const form = new FormData();
+  form.append("mode", params.mode);
+  form.append("output_format", params.outputFormat);
+  form.append("file", file);
+  return postMediaMultipart("/api/tools/docs/pdf-to-docx", form);
+}
+
+export function enqueueDocxToPdf(file: File): Promise<JobRecord> {
+  const form = new FormData();
+  form.append("file", file);
+  return postMediaMultipart("/api/tools/docs/docx-to-pdf", form);
+}
+
+export function fetchDocValidationReport(
+  jobId: string
+): Promise<StructureValidationReport> {
+  return requestJson<StructureValidationReport>(
+    `/api/tools/docs/jobs/${jobId}/report`
+  );
 }
