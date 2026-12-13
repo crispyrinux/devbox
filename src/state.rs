@@ -1,0 +1,21 @@
+use std::sync::Arc;
+
+use sqlx::SqlitePool;
+
+use crate::config::AppConfig;
+use crate::jobs::runner::JobRunner;
+use crate::secrets::SecretStore;
+use crate::temp_manager::TempManager;
+use crate::tools::network::lan_drop::LanDropManager;
+
+// Pool, reqwest::Client, SecretStore, JobRunner, and LanDropManager use Arc/inner locks, so cloning AppState only bumps refcounts.
+#[derive(Clone)]
+pub struct AppState {
+    pub db: SqlitePool,
+    pub http: reqwest::Client,
+    pub temp: Arc<TempManager>,
+    pub lan_drop: Arc<LanDropManager>,
+    pub jobs: Arc<JobRunner>,
+    pub secrets: SecretStore,
+    pub config: Arc<AppConfig>,
+}

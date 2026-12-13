@@ -1,0 +1,1330 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+use devbox::build_router;
+use devbox::config::AppConfig;
+use devbox::db::init_memory_pool;
+use devbox::jobs::runner::JobRunner;
+use devbox::secrets::SecretStore;
+use devbox::state::AppState;
+use devbox::temp_manager::TempManager;
+use devbox::tools::network::lan_drop::LanDropManager;
+
+async fn setup_test_app() -> (axum::Router, tempfile::TempDir) {
+    let tmp = tempfile::tempdir().expect("create tempdir");
+    let db = init_memory_pool().await.expect("init memory db");
+    let temp = Arc::new(TempManager::new(
+        tmp.path().join("tmp"),
+        Duration::from_secs(3600),
+    ));
+    temp.ensure_dir().await.expect("ensure temp dir");
+
+    let config = Arc::new(AppConfig {
+        host: "127.0.0.1".to_string(),
+        port: 3000,
+        data_dir: tmp.path().to_path_buf(),
+        db_path: tmp.path().join("devbox.db"),
+        temp_dir: tmp.path().join("tmp"),
+        temp_ttl_secs: 3600,
+        static_dir: tmp.path().join("missing-dist"),
+    });
+
+    let lan_drop = Arc::new(LanDropManager::new(Arc::clone(&temp)));
+    let jobs = Arc::new(JobRunner::new(db.clone(), Arc::clone(&temp)));
+
+    let state = AppState {
+        db,
+        http: reqwest::Client::new(),
+        temp,
+        lan_drop,
+        jobs,
+        secrets: SecretStore::in_memory(),
+        config,
+    };
+
+    (build_router(state), tmp)
+}
+
+async fn send_json(
+    app: &axum::Router,
+    method: Method,
+    uri: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let builder = Request::builder().method(method).uri(uri);
+    let request = match body {
+        Some(json_body) => builder
+            .header("content-type", "application/json")
+            .body(Body::from(json_body.to_string()))
+            .expect("build json request"),
+        None => builder.body(Body::empty()).expect("build empty request"),
+    };
+
+    let response = app.clone().oneshot(request).await.expect("oneshot request");
+    let status = response.status();
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("collect response body")
+        .to_bytes();
+
+    let parsed = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).expect("parse response json")
+    };
+
+    (status, parsed)
+}
+
+#[tokio::test]
+async fn health_and_tools_endpoints_return_expected_metadata() {
+    let (app, _tmp) = setup_test_app().await;
+
+    let (status, body) = send_json(&app, Method::GET, "/api/health", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["status"], "ok");
+    assert_eq!(body["bind"], "127.0.0.1:3000");
+
+    let (status, tools) = send_json(&app, Method::GET, "/api/tools", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let arr = tools.as_array().expect("tools array");
+    assert!(arr
+        .iter()
+        .any(|t| t["id"] == "discovery-inbox" && t["status"] == "active"));
+    assert!(arr
+        .iter()
+        .any(|t| t["id"] == "hash-encoding" && t["status"] == "active"));
+    assert!(arr
+        .iter()
+        .any(|t| t["id"] == "jwt-inspector" && t["status"] == "active"));
+    assert!(arr
+        .iter()
+        .any(|t| t["id"] == "qr" && t["status"] == "active"));
+    assert!(arr
+        .iter()
+        .any(|t| t["id"] == "formatters" && t["status"] == "active"));
+    assert!(arr
+        .iter()
+        .any(|t| t["id"] == "image-tools" && t["status"] == "active"));
+    assert!(arr
+        .iter()
+        .any(|t| t["id"] == "port-inspector" && t["status"] == "active"));
+    assert!(arr
+        .iter()
+        .any(|t| t["id"] == "lan-drop" && t["status"] == "active"));
+    assert!(arr
+        .iter()
+        .any(|t| t["id"] == "ai-settings" && t["status"] == "active"));
+}
+
+#[tokio::test]
+async fn inbox_crud_validation_dedup_and_fts5_search() {
+    let (app, _tmp) = setup_test_app().await;
+
+    // Reject unsafe schemes.
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/inbox",
+        Some(json!({ "url": "javascript:alert(1)" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Save GitHub repo manually without external HTTP call.
+    let (status, created) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/inbox",
+        Some(json!({
+            "url": "https://github.com/tokio-rs/axum/",
+            "tags": ["Rust", "Web"],
+            "notes": "Ergonomic router crate",
+            "auto_enrich": false
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(created["url"], "https://github.com/tokio-rs/axum");
+    assert_eq!(created["category"], "repo");
+    assert_eq!(created["status"], "inbox");
+    assert_eq!(created["tags"], json!(["rust", "web"]));
+
+    let item_id = created["id"].as_str().expect("item id").to_string();
+
+    // Duplicate URL (without trailing slash) returns 409 Conflict.
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/inbox",
+        Some(json!({
+            "url": "https://github.com/tokio-rs/axum",
+            "auto_enrich": false
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Search via FTS5 including punctuation.
+    let (status, search_res) =
+        send_json(&app, Method::GET, "/api/tools/inbox?q=tokio-rs/axum", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(search_res["items"].as_array().expect("items").len(), 1);
+    assert_eq!(search_res["counts"]["inbox"], 1);
+
+    // Update status, tags, and notes; verify FTS5 updates via trigger.
+    let (status, updated) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/tools/inbox/{item_id}"),
+        Some(json!({
+            "status": "trying",
+            "notes": "Check tower middleware layering",
+            "tags": ["rust", "axum"]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated["status"], "trying");
+
+    let (status, search_updated) =
+        send_json(&app, Method::GET, "/api/tools/inbox?q=middleware", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(search_updated["items"].as_array().expect("items").len(), 1);
+    assert_eq!(search_updated["counts"]["trying"], 1);
+
+    // Delete item and verify removal.
+    let (status, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/tools/inbox/{item_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, after_delete) = send_json(&app, Method::GET, "/api/tools/inbox", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(after_delete["items"].as_array().expect("items").len(), 0);
+    assert_eq!(after_delete["counts"]["all"], 0);
+}
+
+#[tokio::test]
+async fn system_status_and_temp_cleanup_work() {
+    let (app, tmp) = setup_test_app().await;
+
+    let scratch = tmp.path().join("tmp").join("sample.txt");
+    tokio::fs::write(&scratch, b"temporary data")
+        .await
+        .expect("write temp file");
+
+    let (status, status_body) = send_json(&app, Method::GET, "/api/system/status", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status_body["temp"]["entry_count"], 1);
+    assert_eq!(status_body["temp"]["total_bytes"], 14);
+
+    let (status, report) = send_json(
+        &app,
+        Method::POST,
+        "/api/system/temp/cleanup?force=true",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(report["removed_entries"], 1);
+    assert_eq!(report["freed_bytes"], 14);
+    assert!(!scratch.exists());
+}
+
+#[tokio::test]
+async fn crypto_hash_hmac_encode_and_ids_endpoints_work() {
+    let (app, _tmp) = setup_test_app().await;
+
+    // Text digest (SHA-256 + BLAKE3 on "abc").
+    let (status, hash_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/crypto/hash",
+        Some(json!({
+            "input": "abc",
+            "algorithms": ["sha256", "blake3"]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(hash_res["mode"], "digest");
+    assert_eq!(
+        hash_res["results"][0]["hex"],
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    assert_eq!(
+        hash_res["results"][1]["hex"],
+        "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"
+    );
+
+    // HMAC-SHA256 with key.
+    let (status, hmac_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/crypto/hash",
+        Some(json!({
+            "input": "hello",
+            "algorithms": ["sha256"],
+            "hmac_key": "secret"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(hmac_res["mode"], "hmac");
+    assert_eq!(
+        hmac_res["results"][0]["hex"],
+        "88aab3ede8d3adf94d26ab90d3bafd4a2083070c3bcce9c014ee04a443847c0b"
+    );
+
+    // Encoding round-trip and invalid Hex rejection.
+    let (status, encoded) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/crypto/encode",
+        Some(json!({
+            "mode": "encode",
+            "codec": "base64",
+            "input": "devbox-local"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(encoded["output"], "ZGV2Ym94LWxvY2Fs");
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/crypto/encode",
+        Some(json!({
+            "mode": "decode",
+            "codec": "hex",
+            "input": "zzzz"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // ID generation and bounds validation.
+    let (status, ids_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/crypto/ids",
+        Some(json!({
+            "kind": "nano_id",
+            "count": 3,
+            "length": 12
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ids_res["count"], 3);
+    assert_eq!(ids_res["ids"][0].as_str().expect("id str").len(), 12);
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/crypto/ids",
+        Some(json!({
+            "kind": "uuid_v7",
+            "count": 101
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn crypto_streaming_file_hash_works() {
+    let (app, _tmp) = setup_test_app().await;
+    let boundary = "----devbox-test-boundary";
+    let body = format!(
+        "--{boundary}\r\n\
+         Content-Disposition: form-data; name=\"algorithms\"\r\n\r\n\
+         sha256,blake3\r\n\
+         --{boundary}\r\n\
+         Content-Disposition: form-data; name=\"file\"; filename=\"abc.txt\"\r\n\
+         Content-Type: text/plain\r\n\r\n\
+         abc\r\n\
+         --{boundary}--\r\n"
+    );
+
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/api/tools/crypto/hash/file")
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::from(body))
+        .expect("build multipart request");
+
+    let response = app.oneshot(request).await.expect("oneshot");
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("collect")
+        .to_bytes();
+    let parsed: Value = serde_json::from_slice(&bytes).expect("parse json");
+
+    assert_eq!(parsed["filename"], "abc.txt");
+    assert_eq!(parsed["byte_len"], 3);
+    assert_eq!(
+        parsed["results"][0]["hex"],
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    assert_eq!(
+        parsed["results"][1]["hex"],
+        "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"
+    );
+}
+
+#[tokio::test]
+async fn auth_jwt_and_password_hash_endpoints_work() {
+    let (app, _tmp) = setup_test_app().await;
+
+    // Known HS256 token signed with secret "devbox-secret" containing sub="1234567890" and name="DevBox".
+    let sample_jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.\
+        eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkRldkJveCIsImlhdCI6MTUxNjIzOTAyMn0.\
+        J3m52X87W6J0jH8k8e76y2tI4tB4xA4r2N9S1hG7x8Q";
+
+    let (status, unverified) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/auth/jwt/inspect",
+        Some(json!({ "token": sample_jwt })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(unverified["algorithm"], "HS256");
+    assert_eq!(unverified["claims"]["name"], "DevBox");
+    assert_eq!(unverified["verification_status"], "unverified");
+
+    // Wrong secret yields invalid signature.
+    let (status, wrong_sig) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/auth/jwt/inspect",
+        Some(json!({
+            "token": sample_jwt,
+            "secret_or_pem": "wrong-secret"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(wrong_sig["verification_status"], "invalid");
+
+    // Malformed JWT returns 400.
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/auth/jwt/inspect",
+        Some(json!({ "token": "bad.jwt" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Bcrypt hash (cost 4 for fast test) + verify.
+    let (status, bcrypt_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/auth/password/hash",
+        Some(json!({
+            "algorithm": "bcrypt",
+            "password": "my-secret-password",
+            "bcrypt_cost": 4
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let bcrypt_hash = bcrypt_res["hash"].as_str().expect("bcrypt hash str");
+
+    let (status, verify_ok) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/auth/password/verify",
+        Some(json!({
+            "password": "my-secret-password",
+            "hash": bcrypt_hash
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(verify_ok["matched"], true);
+    assert_eq!(verify_ok["detected_algorithm"], "bcrypt");
+
+    // Argon2id hash + mismatch verify.
+    let (status, argon_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/auth/password/hash",
+        Some(json!({
+            "algorithm": "argon2id",
+            "password": "seed-admin-password"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let argon_hash = argon_res["hash"].as_str().expect("argon hash str");
+
+    let (status, verify_bad) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/auth/password/verify",
+        Some(json!({
+            "password": "wrong-password",
+            "hash": argon_hash
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(verify_bad["matched"], false);
+    assert_eq!(verify_bad["detected_algorithm"], "argon2");
+
+    // Unknown hash format returns 400.
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/auth/password/verify",
+        Some(json!({
+            "password": "test",
+            "hash": "plain-text"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn qr_generate_and_scan_roundtrip_and_upload_validation() {
+    let (app, tmp) = setup_test_app().await;
+
+    // Generate SVG QR.
+    let svg_req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/tools/qr/generate")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({
+                "text": "https://devbox.local/test",
+                "format": "svg",
+                "size_px": 256
+            })
+            .to_string(),
+        ))
+        .expect("build svg req");
+    let svg_res = app.clone().oneshot(svg_req).await.expect("svg oneshot");
+    assert_eq!(svg_res.status(), StatusCode::OK);
+    let svg_ct = svg_res
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(svg_ct.starts_with("image/svg+xml"));
+    let svg_bytes = svg_res
+        .into_body()
+        .collect()
+        .await
+        .expect("svg body")
+        .to_bytes();
+    assert!(String::from_utf8_lossy(&svg_bytes).starts_with("<svg"));
+
+    // Generate PNG QR.
+    let png_req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/tools/qr/generate")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({
+                "text": "https://devbox.local/test",
+                "format": "png",
+                "size_px": 320
+            })
+            .to_string(),
+        ))
+        .expect("build png req");
+    let png_res = app.clone().oneshot(png_req).await.expect("png oneshot");
+    assert_eq!(png_res.status(), StatusCode::OK);
+    let png_ct = png_res
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert_eq!(png_ct, "image/png");
+    let png_bytes = png_res
+        .into_body()
+        .collect()
+        .await
+        .expect("png body")
+        .to_bytes();
+    assert!(png_bytes.starts_with(&[0x89, b'P', b'N', b'G']));
+
+    // Upload generated PNG to scan endpoint.
+    let boundary = "----devbox-qr-boundary";
+    let mut multipart_body = Vec::new();
+    multipart_body.extend_from_slice(
+        format!(
+            "--{boundary}\r\n\
+             Content-Disposition: form-data; name=\"file\"; filename=\"qr.png\"\r\n\
+             Content-Type: image/png\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    multipart_body.extend_from_slice(&png_bytes);
+    multipart_body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+    let scan_req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/tools/qr/scan")
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::from(multipart_body))
+        .expect("build scan req");
+    let scan_res = app.clone().oneshot(scan_req).await.expect("scan oneshot");
+    assert_eq!(scan_res.status(), StatusCode::OK);
+    let scan_bytes = scan_res
+        .into_body()
+        .collect()
+        .await
+        .expect("scan body")
+        .to_bytes();
+    let scan_json: Value = serde_json::from_slice(&scan_bytes).expect("scan json");
+    assert_eq!(scan_json["results"], json!(["https://devbox.local/test"]));
+
+    // Ensure scoped temp directory was cleaned up after scanning.
+    let leftover = std::fs::read_dir(tmp.path().join("tmp"))
+        .expect("read tmp dir")
+        .count();
+    assert_eq!(leftover, 0);
+
+    // Reject spoofed .png file containing plain text.
+    let spoof_body = format!(
+        "--{boundary}\r\n\
+         Content-Disposition: form-data; name=\"file\"; filename=\"spoof.png\"\r\n\
+         Content-Type: image/png\r\n\r\n\
+         not actually an image\r\n\
+         --{boundary}--\r\n"
+    );
+    let spoof_req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/tools/qr/scan")
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::from(spoof_body))
+        .expect("build spoof req");
+    let spoof_res = app.oneshot(spoof_req).await.expect("spoof oneshot");
+    assert_eq!(spoof_res.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn dev_text_formatters_jq_sql_regex_diff_time_cron_work() {
+    let (app, _tmp) = setup_test_app().await;
+
+    // 1. Structured JSON -> YAML.
+    let (status, structured) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/text/structured",
+        Some(json!({
+            "input": r#"{"service":"devbox","port":3000}"#,
+            "input_format": "json",
+            "output_format": "yaml"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(structured["output"]
+        .as_str()
+        .expect("yaml str")
+        .contains("service: devbox"));
+
+    // 2. jq query.
+    let (status, jq_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/text/jq",
+        Some(json!({
+            "json_input": r#"{"data":[{"name":"Parangtritis","category":"pantai"},{"name":"Merapi","category":"gunung"}]}"#,
+            "query": r#".data[] | select(.category == "pantai") | .name"#
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(jq_res["count"], 1);
+    assert_eq!(jq_res["results"][0], "Parangtritis");
+
+    // 3. SQL formatter.
+    let (status, sql_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/text/sql",
+        Some(json!({
+            "sql": "select id, email from users where active = true",
+            "indent": 2,
+            "uppercase": true
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(sql_res["formatted"]
+        .as_str()
+        .expect("sql")
+        .contains("SELECT"));
+
+    // 4. Regex tester.
+    let (status, regex_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/text/regex",
+        Some(json!({
+            "pattern": r"(\+62|0)8\d+",
+            "text": "call +62812345678 or 08561234567"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(regex_res["match_count"], 2);
+
+    // 5. Text diff.
+    let (status, diff_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/text/diff",
+        Some(json!({
+            "left": "PORT=3000\n",
+            "right": "PORT=3001\n",
+            "mode": "lines"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(diff_res["removed"], 1);
+    assert_eq!(diff_res["added"], 1);
+
+    // 6. Timestamp converter & invalid timezone.
+    let (status, time_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/text/time",
+        Some(json!({
+            "input": "1765596000",
+            "timezone": "Asia/Jakarta"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(time_res["local_formatted"]
+        .as_str()
+        .expect("local time")
+        .contains("+07:00"));
+
+    // 7. Cron explainer & invalid cron.
+    let (status, cron_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/text/cron",
+        Some(json!({
+            "expression": "0 2 * * 1-5",
+            "timezone": "Asia/Jakarta",
+            "count": 5
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cron_res["next_runs"].as_array().expect("runs").len(), 5);
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/text/cron",
+        Some(json!({ "expression": "invalid cron" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+fn build_test_png(width: u32, height: u32) -> Vec<u8> {
+    let img = image::ImageBuffer::from_fn(width, height, |x, y| {
+        image::Rgba([(x % 255) as u8, (y % 255) as u8, 96, 255])
+    });
+    let dyn_img = image::DynamicImage::ImageRgba8(img);
+    let mut out = Vec::new();
+    dyn_img
+        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .expect("encode test png");
+    out
+}
+
+fn build_multipart_images_body(
+    boundary: &str,
+    fields: &[(&str, &str)],
+    files: &[(&str, &[u8])],
+) -> Vec<u8> {
+    let mut body = Vec::new();
+    for (name, val) in fields {
+        body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        body.extend_from_slice(
+            format!("Content-Disposition: form-data; name=\"{name}\"\r\n\r\n{val}\r\n").as_bytes(),
+        );
+    }
+    for (filename, bytes) in files {
+        body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        body.extend_from_slice(
+            format!(
+                "Content-Disposition: form-data; name=\"files\"; filename=\"{filename}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    body
+}
+
+#[tokio::test]
+async fn images_single_batch_zip_and_security_guards_work() {
+    let (app, _dir) = setup_test_app().await;
+    let png_a = build_test_png(160, 80);
+    let png_b = build_test_png(120, 120);
+
+    // 1. Single PNG -> resized WebP + download endpoint
+    let boundary = "----DevBoxImageBoundarySingle";
+    let body = build_multipart_images_body(
+        boundary,
+        &[("format", "webp"), ("max_width", "80"), ("quality", "85")],
+        &[("sample.png", &png_a)],
+    );
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/tools/images/process")
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::from(body))
+        .expect("request");
+    let resp = app.clone().oneshot(req).await.expect("response");
+    assert_eq!(resp.status(), StatusCode::OK);
+    let raw = resp.into_body().collect().await.expect("body").to_bytes();
+    let json: Value = serde_json::from_slice(&raw).expect("json");
+    assert_eq!(json["is_zip"], false);
+    assert_eq!(json["download_filename"], "sample.webp");
+    assert_eq!(json["items"][0]["output_width"], 80);
+    assert_eq!(json["items"][0]["output_height"], 40);
+    assert_eq!(json["items"][0]["exif_stripped"], true);
+
+    let download_url = json["download_url"].as_str().expect("download_url");
+    let dl_req = Request::builder()
+        .method(Method::GET)
+        .uri(download_url)
+        .body(Body::empty())
+        .expect("download req");
+    let dl_resp = app.clone().oneshot(dl_req).await.expect("dl resp");
+    assert_eq!(dl_resp.status(), StatusCode::OK);
+    assert_eq!(
+        dl_resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("image/webp")
+    );
+
+    // 2. Two PNGs -> JPEG ZIP archive
+    let boundary_zip = "----DevBoxImageBoundaryZip";
+    let zip_body = build_multipart_images_body(
+        boundary_zip,
+        &[("format", "jpg"), ("quality", "80")],
+        &[("first.png", &png_a), ("second.png", &png_b)],
+    );
+    let zip_req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/tools/images/process")
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary_zip}"),
+        )
+        .body(Body::from(zip_body))
+        .expect("zip req");
+    let zip_resp = app.clone().oneshot(zip_req).await.expect("zip resp");
+    assert_eq!(zip_resp.status(), StatusCode::OK);
+    let zip_raw = zip_resp
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    let zip_json: Value = serde_json::from_slice(&zip_raw).expect("json");
+    assert_eq!(zip_json["is_zip"], true);
+    assert_eq!(zip_json["download_filename"], "devbox-images.zip");
+    assert_eq!(zip_json["file_count"], 2);
+
+    let zip_dl_url = zip_json["download_url"].as_str().expect("download_url");
+    let zip_dl_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(zip_dl_url)
+                .body(Body::empty())
+                .expect("dl req"),
+        )
+        .await
+        .expect("dl resp");
+    assert_eq!(zip_dl_resp.status(), StatusCode::OK);
+    let archive_bytes = zip_dl_resp
+        .into_body()
+        .collect()
+        .await
+        .expect("zip bytes")
+        .to_bytes();
+    assert_eq!(&archive_bytes[..2], b"PK");
+
+    // 3. Magic-byte rejection for spoofed image upload + invalid batch_id rejection
+    let boundary_bad = "----DevBoxImageBoundaryBad";
+    let bad_body = build_multipart_images_body(
+        boundary_bad,
+        &[("format", "webp")],
+        &[("spoof.png", b"not really a png file")],
+    );
+    let bad_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/images/process")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary_bad}"),
+                )
+                .body(Body::from(bad_body))
+                .expect("bad req"),
+        )
+        .await
+        .expect("bad resp");
+    assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
+
+    let traversal_resp = app
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/tools/images/download/not-a-uuid")
+                .body(Body::empty())
+                .expect("invalid id req"),
+        )
+        .await
+        .expect("invalid id resp");
+    assert_eq!(traversal_resp.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn network_port_inspector_and_lan_drop_lifecycle_work() {
+    let (app, _dir) = setup_test_app().await;
+
+    // 1. Port Inspector listing + protected process guardrails
+    let (status, ports) = send_json(
+        &app,
+        Method::GET,
+        "/api/tools/network/ports?protocol=tcp",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(ports.is_array());
+
+    let (kill_sys, _) =
+        send_json(&app, Method::POST, "/api/tools/network/ports/4/kill", None).await;
+    assert_eq!(kill_sys, StatusCode::BAD_REQUEST);
+
+    let self_kill_uri = format!("/api/tools/network/ports/{}/kill", std::process::id());
+    let (kill_self, _) = send_json(&app, Method::POST, &self_kill_uri, None).await;
+    assert_eq!(kill_self, StatusCode::BAD_REQUEST);
+
+    // 2. Start LAN Drop session in Loopback mode
+    let (start_status, start_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/network/lan-drop/start",
+        Some(json!({ "ttl_minutes": 10, "bind_mode": "loopback" })),
+    )
+    .await;
+    assert_eq!(start_status, StatusCode::OK);
+    assert_eq!(start_body["active"], true);
+
+    let session = &start_body["session"];
+    let url = session["url"].as_str().expect("session url");
+    assert!(url.starts_with("http://127.0.0.1:"));
+    let qr_svg = session["qr_svg"].as_str().expect("qr_svg");
+    assert!(qr_svg.contains("<svg"));
+    let port = session["port"].as_u64().expect("port");
+    let token = url
+        .split("token=")
+        .nth(1)
+        .expect("token query param")
+        .to_string();
+
+    // 3. Phone listener enforces constant-time token check
+    let client = reqwest::Client::new();
+    let base_url = format!("http://127.0.0.1:{port}");
+
+    let missing_tok = client
+        .get(&base_url)
+        .send()
+        .await
+        .expect("get without token");
+    assert_eq!(missing_tok.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    let wrong_tok = client
+        .get(format!("{base_url}/?token=wrong-token"))
+        .send()
+        .await
+        .expect("get wrong token");
+    assert_eq!(wrong_tok.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    let ok_page = client.get(url).send().await.expect("get with valid token");
+    assert_eq!(ok_page.status(), reqwest::StatusCode::OK);
+    let html = ok_page.text().await.expect("html text");
+    assert!(html.contains("DevBox LAN Drop"));
+
+    // 4. PC uploads file -> Phone downloads it
+    let pc_payload = b"hello from devbox pc".to_vec();
+    let boundary_pc = "----DevBoxLanPcBoundary";
+    let body_pc = build_multipart_images_body(boundary_pc, &[], &[("from-pc.txt", &pc_payload)]);
+    let pc_up_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/network/lan-drop/files")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary_pc}"),
+                )
+                .body(Body::from(body_pc))
+                .expect("pc upload req"),
+        )
+        .await
+        .expect("pc upload resp");
+    assert_eq!(pc_up_resp.status(), StatusCode::OK);
+    let pc_up_bytes = pc_up_resp
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    let pc_up_json: Value = serde_json::from_slice(&pc_up_bytes).expect("json");
+    let pc_file_id = pc_up_json[0]["id"].as_str().expect("pc file id");
+    assert_eq!(pc_up_json[0]["origin"], "pc");
+
+    let phone_dl_resp = client
+        .get(format!("{base_url}/download/{pc_file_id}?token={token}"))
+        .send()
+        .await
+        .expect("phone download");
+    assert_eq!(phone_dl_resp.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        phone_dl_resp.bytes().await.expect("dl bytes").as_ref(),
+        pc_payload.as_slice()
+    );
+
+    // 5. Phone uploads file -> PC reads status & downloads it
+    let phone_payload = b"hello from phone browser".to_vec();
+    let boundary_phone = "----DevBoxLanPhoneBoundary";
+    let body_phone =
+        build_multipart_images_body(boundary_phone, &[], &[("from-phone.txt", &phone_payload)]);
+    let phone_up_resp = client
+        .post(format!("{base_url}/upload?token={token}"))
+        .header(reqwest::header::ACCEPT, "application/json")
+        .header(
+            reqwest::header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary_phone}"),
+        )
+        .body(body_phone)
+        .send()
+        .await
+        .expect("phone upload");
+    assert_eq!(phone_up_resp.status(), reqwest::StatusCode::OK);
+    let phone_up_json: Value = phone_up_resp.json().await.expect("phone upload json");
+    let phone_file_id = phone_up_json[0]["id"].as_str().expect("phone file id");
+    assert_eq!(phone_up_json[0]["origin"], "phone");
+
+    let (status_after, status_body) = send_json(
+        &app,
+        Method::GET,
+        "/api/tools/network/lan-drop/status",
+        None,
+    )
+    .await;
+    assert_eq!(status_after, StatusCode::OK);
+    assert_eq!(
+        status_body["session"]["files"]
+            .as_array()
+            .expect("files")
+            .len(),
+        2
+    );
+
+    let pc_dl_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("/api/tools/network/lan-drop/files/{phone_file_id}"))
+                .body(Body::empty())
+                .expect("pc dl req"),
+        )
+        .await
+        .expect("pc dl resp");
+    assert_eq!(pc_dl_resp.status(), StatusCode::OK);
+    assert_eq!(
+        pc_dl_resp
+            .into_body()
+            .collect()
+            .await
+            .expect("bytes")
+            .to_bytes()
+            .as_ref(),
+        phone_payload.as_slice()
+    );
+
+    // 6. Stop LAN Drop session -> ephemeral listener closes
+    let (stop_status, stop_body) =
+        send_json(&app, Method::POST, "/api/tools/network/lan-drop/stop", None).await;
+    assert_eq!(stop_status, StatusCode::OK);
+    assert_eq!(stop_body["active"], false);
+
+    let closed_check = client.get(url).send().await;
+    assert!(
+        closed_check.is_err(),
+        "stopped listener should refuse connections"
+    );
+}
+
+#[tokio::test]
+async fn jobs_queue_sse_cancel_and_download_work() {
+    let (app, _tmp) = setup_test_app().await;
+
+    // 1. Submit fast demo job and stream SSE events to completion
+    let (submit_status, submitted) = send_json(
+        &app,
+        Method::POST,
+        "/api/jobs/demo",
+        Some(json!({ "steps": 3, "step_delay_ms": 50 })),
+    )
+    .await;
+    assert_eq!(submit_status, StatusCode::OK);
+    let job_id = submitted["id"].as_str().expect("job id").to_string();
+
+    let sse_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("/api/jobs/{job_id}/events"))
+                .body(Body::empty())
+                .expect("sse req"),
+        )
+        .await
+        .expect("sse resp");
+    assert_eq!(sse_resp.status(), StatusCode::OK);
+    let ctype = sse_resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(ctype.contains("text/event-stream"));
+
+    let mut sse_body = sse_resp.into_body();
+    let mut accumulated = String::new();
+    while let Some(frame_res) = tokio::time::timeout(Duration::from_secs(5), sse_body.frame())
+        .await
+        .expect("sse frame timeout")
+    {
+        let frame = frame_res.expect("frame ok");
+        if let Ok(data) = frame.into_data() {
+            accumulated.push_str(&String::from_utf8_lossy(&data));
+            if accumulated.contains("\"status\":\"completed\"") {
+                break;
+            }
+        }
+    }
+    assert!(accumulated.contains("\"status\":\"completed\""));
+
+    // 2. Download produced artifact
+    let dl_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("/api/jobs/{job_id}/download"))
+                .body(Body::empty())
+                .expect("dl req"),
+        )
+        .await
+        .expect("dl resp");
+    assert_eq!(dl_resp.status(), StatusCode::OK);
+    let disp = dl_resp
+        .headers()
+        .get(header::CONTENT_DISPOSITION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(disp.contains("job-report.txt"));
+    let dl_bytes = dl_resp
+        .into_body()
+        .collect()
+        .await
+        .expect("bytes")
+        .to_bytes();
+    let dl_text = String::from_utf8_lossy(&dl_bytes);
+    assert!(dl_text.contains(&job_id));
+
+    // 3. Submit slow demo job and cancel it
+    let (slow_status, slow_job) = send_json(
+        &app,
+        Method::POST,
+        "/api/jobs/demo",
+        Some(json!({ "steps": 8, "step_delay_ms": 200 })),
+    )
+    .await;
+    assert_eq!(slow_status, StatusCode::OK);
+    let slow_id = slow_job["id"].as_str().expect("slow id");
+
+    let (cancel_status, cancel_body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/jobs/{slow_id}/cancel"),
+        None,
+    )
+    .await;
+    assert_eq!(cancel_status, StatusCode::OK);
+    assert_eq!(cancel_body["status"], "cancelled");
+
+    // 4. Invalid UUID rejected & clear terminal history works
+    let (bad_id_status, _) = send_json(&app, Method::GET, "/api/jobs/not-a-uuid", None).await;
+    assert_eq!(bad_id_status, StatusCode::BAD_REQUEST);
+
+    let (clear_status, clear_body) =
+        send_json(&app, Method::DELETE, "/api/jobs/history", None).await;
+    assert_eq!(clear_status, StatusCode::OK);
+    assert!(clear_body["removed"].as_u64().unwrap_or(0) >= 2);
+}
+
+#[tokio::test]
+async fn ai_settings_secret_isolation_and_mock_openai_test_work() {
+    use axum::http::HeaderMap;
+    use axum::routing::post;
+    use tokio::net::TcpListener;
+
+    let (app, _tmp) = setup_test_app().await;
+
+    // 1. Default AI settings are disabled with no stored secret
+    let (status, initial) = send_json(&app, Method::GET, "/api/settings/ai", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(initial["active_backend"], "none");
+    assert_eq!(initial["has_key"], false);
+    assert!(initial["key_preview"].is_null());
+
+    // 2. Reject insecure non-loopback http:// base_url
+    let (bad_url_status, _) = send_json(
+        &app,
+        Method::PUT,
+        "/api/settings/ai",
+        Some(json!({
+            "active_backend": "openai_compat",
+            "provider_preset": "custom",
+            "base_url": "http://example.com/v1",
+            "model": "gpt-4o-mini"
+        })),
+    )
+    .await;
+    assert_eq!(bad_url_status, StatusCode::BAD_REQUEST);
+
+    // 3. Spin up local mock OpenAI-compatible server
+    async fn mock_openai_handler(
+        headers: HeaderMap,
+        axum::Json(payload): axum::Json<Value>,
+    ) -> axum::Json<Value> {
+        let auth = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert_eq!(auth, "Bearer sk-test-1234567890abcd");
+        assert_eq!(payload["model"], "mock-model");
+        axum::Json(json!({
+            "model": "mock-model",
+            "choices": [{
+                "message": { "role": "assistant", "content": "MOCK_OK" }
+            }]
+        }))
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock ai listener");
+    let port = listener.local_addr().expect("addr").port();
+    let mock_app = axum::Router::new().route("/v1/chat/completions", post(mock_openai_handler));
+    let mock_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_app).await;
+    });
+
+    // 4. Save OpenAI-compatible config + API key and verify raw secret never leaks
+    let (save_status, saved) = send_json(
+        &app,
+        Method::PUT,
+        "/api/settings/ai",
+        Some(json!({
+            "active_backend": "openai_compat",
+            "provider_preset": "custom",
+            "base_url": format!("http://127.0.0.1:{port}/v1"),
+            "model": "mock-model",
+            "api_key": "sk-test-1234567890abcd"
+        })),
+    )
+    .await;
+    assert_eq!(save_status, StatusCode::OK);
+    assert_eq!(saved["active_backend"], "openai_compat");
+    assert_eq!(saved["has_key"], true);
+    assert_eq!(saved["key_preview"], "sk-t...abcd");
+    assert!(!saved.to_string().contains("1234567890"));
+
+    // 5. Run POST /api/settings/ai/test against mock server
+    let (test_status, test_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/settings/ai/test",
+        Some(json!({ "prompt": "Reply with OK." })),
+    )
+    .await;
+    assert_eq!(test_status, StatusCode::OK);
+    assert_eq!(test_body["ok"], true);
+    assert_eq!(test_body["provider"], "openai_compat");
+    assert_eq!(test_body["reply"], "MOCK_OK");
+
+    // 6. Delete stored API key
+    let (del_status, after_del) =
+        send_json(&app, Method::DELETE, "/api/settings/ai/key", None).await;
+    assert_eq!(del_status, StatusCode::OK);
+    assert_eq!(after_del["has_key"], false);
+    assert!(after_del["key_preview"].is_null());
+
+    mock_task.abort();
+}

@@ -1,0 +1,501 @@
+import type {
+  AiSettingsResponse,
+  AiTestPayload,
+  AiTestResponse,
+  BatchImagesResponse,
+  CleanupReport,
+  ClearJobsHistoryResponse,
+  CreateDemoJobPayload,
+  CreateItemPayload,
+  DiscoveryItem,
+  EncodePayload,
+  EncodeResponse,
+  GenerateIdsPayload,
+  GenerateIdsResponse,
+  HashAlgorithm,
+  HashResponse,
+  HashTextPayload,
+  InboxListResponse,
+  ItemCategory,
+  ItemStatus,
+  JobRecord,
+  JwtInspectPayload,
+  JwtInspectResponse,
+  KillProcessResponse,
+  LanDropStatus,
+  OutputImageFormat,
+  PasswordHashPayload,
+  PasswordHashResponse,
+  PasswordVerifyPayload,
+  PasswordVerifyResponse,
+  PortEntry,
+  QrFormat,
+  QrGeneratePayload,
+  QrScanResponse,
+  RegexTestPayload,
+  RegexTestResponse,
+  SharedDropFile,
+  SqlFormatPayload,
+  SqlFormatResponse,
+  StartLanDropPayload,
+  StructuredPayload,
+  StructuredResponse,
+  SystemStatusResponse,
+  TimeConvertPayload,
+  TimeConvertResponse,
+  CronExplainPayload,
+  CronExplainResponse,
+  DiffPayload,
+  DiffResponse,
+  JqPayload,
+  JqResponse,
+  ToolMeta,
+  UpdateAiSettingsPayload,
+  UpdateItemPayload,
+} from "./types";
+
+interface ApiErrorPayload {
+  error?: {
+    code?: string;
+    message?: string;
+  };
+}
+
+async function parseResponse<T>(response: Response): Promise<T> {
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
+  const text = await response.text();
+  let parsed: unknown = null;
+  if (text) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = null;
+    }
+  }
+
+  if (!response.ok) {
+    const errPayload = parsed as ApiErrorPayload | null;
+    const message =
+      errPayload?.error?.message ??
+      `Request failed with HTTP ${response.status}`;
+    throw new Error(message);
+  }
+
+  return parsed as T;
+}
+
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(url, {
+    headers: {
+      "Content-Type": "application/json",
+      ...(init?.headers ?? {}),
+    },
+    ...init,
+  });
+
+  return parseResponse<T>(response);
+}
+
+export interface InboxFilterParams {
+  q?: string;
+  status?: ItemStatus | "all";
+  category?: ItemCategory | "all";
+  tag?: string;
+}
+
+export function listInboxItems(params: InboxFilterParams): Promise<InboxListResponse> {
+  const query = new URLSearchParams();
+  if (params.q && params.q.trim()) {
+    query.set("q", params.q.trim());
+  }
+  if (params.status && params.status !== "all") {
+    query.set("status", params.status);
+  }
+  if (params.category && params.category !== "all") {
+    query.set("category", params.category);
+  }
+  if (params.tag && params.tag.trim()) {
+    query.set("tag", params.tag.trim());
+  }
+  const suffix = query.toString() ? `?${query.toString()}` : "";
+  return requestJson<InboxListResponse>(`/api/tools/inbox${suffix}`);
+}
+
+export function createInboxItem(payload: CreateItemPayload): Promise<DiscoveryItem> {
+  return requestJson<DiscoveryItem>("/api/tools/inbox", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateInboxItem(
+  id: string,
+  payload: UpdateItemPayload
+): Promise<DiscoveryItem> {
+  return requestJson<DiscoveryItem>(`/api/tools/inbox/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function enrichInboxItem(id: string): Promise<DiscoveryItem> {
+  return requestJson<DiscoveryItem>(
+    `/api/tools/inbox/${encodeURIComponent(id)}/enrich`,
+    { method: "POST" }
+  );
+}
+
+export function deleteInboxItem(id: string): Promise<void> {
+  return requestJson<void>(`/api/tools/inbox/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+}
+
+export function computeTextHash(payload: HashTextPayload): Promise<HashResponse> {
+  return requestJson<HashResponse>("/api/tools/crypto/hash", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function computeFileHash(
+  file: File,
+  algorithms: HashAlgorithm[]
+): Promise<HashResponse> {
+  const form = new FormData();
+  form.append("algorithms", algorithms.join(","));
+  form.append("file", file);
+
+  // Leave Content-Type unset so the browser writes the multipart boundary automatically.
+  const response = await fetch("/api/tools/crypto/hash/file", {
+    method: "POST",
+    body: form,
+  });
+
+  return parseResponse<HashResponse>(response);
+}
+
+export function transformEncoding(payload: EncodePayload): Promise<EncodeResponse> {
+  return requestJson<EncodeResponse>("/api/tools/crypto/encode", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function generateIds(
+  payload: GenerateIdsPayload
+): Promise<GenerateIdsResponse> {
+  return requestJson<GenerateIdsResponse>("/api/tools/crypto/ids", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function inspectJwt(
+  payload: JwtInspectPayload
+): Promise<JwtInspectResponse> {
+  return requestJson<JwtInspectResponse>("/api/tools/auth/jwt/inspect", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function hashPassword(
+  payload: PasswordHashPayload
+): Promise<PasswordHashResponse> {
+  return requestJson<PasswordHashResponse>("/api/tools/auth/password/hash", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function verifyPassword(
+  payload: PasswordVerifyPayload
+): Promise<PasswordVerifyResponse> {
+  return requestJson<PasswordVerifyResponse>("/api/tools/auth/password/verify", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export interface QrGenerateResult {
+  blob: Blob;
+  format: QrFormat;
+  svgText?: string;
+}
+
+export async function generateQrBlob(
+  payload: QrGeneratePayload
+): Promise<QrGenerateResult> {
+  const response = await fetch("/api/tools/qr/generate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+
+  if (!response.ok) {
+    const text = await response.text();
+    let parsed: ApiErrorPayload | null = null;
+    if (text) {
+      try {
+        parsed = JSON.parse(text) as ApiErrorPayload;
+      } catch {
+        parsed = null;
+      }
+    }
+    throw new Error(
+      parsed?.error?.message ?? `Request failed with HTTP ${response.status}`
+    );
+  }
+
+  const blob = await response.blob();
+  const svgText = payload.format === "svg" ? await blob.text() : undefined;
+  return { blob, format: payload.format, svgText };
+}
+
+export async function scanQrImage(file: File): Promise<QrScanResponse> {
+  const form = new FormData();
+  form.append("file", file);
+
+  // Leave Content-Type unset so the browser writes the multipart boundary automatically.
+  const response = await fetch("/api/tools/qr/scan", {
+    method: "POST",
+    body: form,
+  });
+
+  return parseResponse<QrScanResponse>(response);
+}
+
+export function formatStructured(
+  payload: StructuredPayload
+): Promise<StructuredResponse> {
+  return requestJson<StructuredResponse>("/api/tools/text/structured", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function runJqQuery(payload: JqPayload): Promise<JqResponse> {
+  return requestJson<JqResponse>("/api/tools/text/jq", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function formatSql(
+  payload: SqlFormatPayload
+): Promise<SqlFormatResponse> {
+  return requestJson<SqlFormatResponse>("/api/tools/text/sql", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function testRegex(
+  payload: RegexTestPayload
+): Promise<RegexTestResponse> {
+  return requestJson<RegexTestResponse>("/api/tools/text/regex", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function computeDiff(payload: DiffPayload): Promise<DiffResponse> {
+  return requestJson<DiffResponse>("/api/tools/text/diff", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function convertTimestamp(
+  payload: TimeConvertPayload
+): Promise<TimeConvertResponse> {
+  return requestJson<TimeConvertResponse>("/api/tools/text/time", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function explainCron(
+  payload: CronExplainPayload
+): Promise<CronExplainResponse> {
+  return requestJson<CronExplainResponse>("/api/tools/text/cron", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchSystemStatus(): Promise<SystemStatusResponse> {
+  return requestJson<SystemStatusResponse>("/api/system/status");
+}
+
+export function triggerTempCleanup(force: boolean): Promise<CleanupReport> {
+  return requestJson<CleanupReport>(
+    `/api/system/temp/cleanup?force=${force ? "true" : "false"}`,
+    { method: "POST" }
+  );
+}
+
+export function fetchToolsCatalog(): Promise<ToolMeta[]> {
+  return requestJson<ToolMeta[]>("/api/tools");
+}
+
+export interface ProcessImagesOptions {
+  format: OutputImageFormat;
+  quality: number;
+  maxWidth?: number;
+  maxHeight?: number;
+}
+
+export async function processImagesBatch(
+  files: File[],
+  options: ProcessImagesOptions
+): Promise<BatchImagesResponse> {
+  const form = new FormData();
+  form.append("format", options.format);
+  form.append("quality", String(options.quality));
+  if (typeof options.maxWidth === "number" && Number.isFinite(options.maxWidth)) {
+    form.append("max_width", String(options.maxWidth));
+  }
+  if (typeof options.maxHeight === "number" && Number.isFinite(options.maxHeight)) {
+    form.append("max_height", String(options.maxHeight));
+  }
+  for (const file of files) {
+    form.append("files", file);
+  }
+
+  // Leave Content-Type unset so the browser writes the multipart boundary automatically.
+  const response = await fetch("/api/tools/images/process", {
+    method: "POST",
+    body: form,
+  });
+
+  return parseResponse<BatchImagesResponse>(response);
+}
+
+export function fetchLocalPorts(params?: {
+  protocol?: string;
+  search?: string;
+}): Promise<PortEntry[]> {
+  const qs = new URLSearchParams();
+  if (params?.protocol && params.protocol !== "all") {
+    qs.set("protocol", params.protocol);
+  }
+  if (params?.search) {
+    qs.set("search", params.search);
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<PortEntry[]>(`/api/tools/network/ports${suffix}`);
+}
+
+export function killLocalProcess(pid: number): Promise<KillProcessResponse> {
+  return requestJson<KillProcessResponse>(`/api/tools/network/ports/${pid}/kill`, {
+    method: "POST",
+  });
+}
+
+export function fetchLanDropStatus(): Promise<LanDropStatus> {
+  return requestJson<LanDropStatus>("/api/tools/network/lan-drop/status");
+}
+
+export function startLanDropSession(
+  payload: StartLanDropPayload
+): Promise<LanDropStatus> {
+  return requestJson<LanDropStatus>("/api/tools/network/lan-drop/start", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function stopLanDropSession(): Promise<LanDropStatus> {
+  return requestJson<LanDropStatus>("/api/tools/network/lan-drop/stop", {
+    method: "POST",
+  });
+}
+
+export async function uploadLanDropFile(
+  file: File
+): Promise<SharedDropFile[]> {
+  const form = new FormData();
+  form.append("file", file);
+
+  const response = await fetch("/api/tools/network/lan-drop/files", {
+    method: "POST",
+    body: form,
+  });
+
+  return parseResponse<SharedDropFile[]>(response);
+}
+
+export function deleteLanDropFile(fileId: string): Promise<void> {
+  return requestJson<void>(`/api/tools/network/lan-drop/files/${fileId}`, {
+    method: "DELETE",
+  });
+}
+
+export function fetchJobs(params?: {
+  limit?: number;
+  status?: string;
+}): Promise<JobRecord[]> {
+  const qs = new URLSearchParams();
+  if (typeof params?.limit === "number") {
+    qs.set("limit", String(params.limit));
+  }
+  if (params?.status && params.status !== "all") {
+    qs.set("status", params.status);
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<JobRecord[]>(`/api/jobs${suffix}`);
+}
+
+export function createDemoJob(
+  payload: CreateDemoJobPayload
+): Promise<JobRecord> {
+  return requestJson<JobRecord>("/api/jobs/demo", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function cancelJob(id: string): Promise<JobRecord> {
+  return requestJson<JobRecord>(`/api/jobs/${id}/cancel`, {
+    method: "POST",
+  });
+}
+
+export function clearFinishedJobs(): Promise<ClearJobsHistoryResponse> {
+  return requestJson<ClearJobsHistoryResponse>("/api/jobs/history", {
+    method: "DELETE",
+  });
+}
+
+export function fetchAiSettings(): Promise<AiSettingsResponse> {
+  return requestJson<AiSettingsResponse>("/api/settings/ai");
+}
+
+export function updateAiSettings(
+  payload: UpdateAiSettingsPayload
+): Promise<AiSettingsResponse> {
+  return requestJson<AiSettingsResponse>("/api/settings/ai", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteAiApiKey(): Promise<AiSettingsResponse> {
+  return requestJson<AiSettingsResponse>("/api/settings/ai/key", {
+    method: "DELETE",
+  });
+}
+
+export function testAiConnection(
+  payload: AiTestPayload
+): Promise<AiTestResponse> {
+  return requestJson<AiTestResponse>("/api/settings/ai/test", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}

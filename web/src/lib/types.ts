@@ -1,0 +1,470 @@
+export type ItemCategory = "repo" | "skill" | "tool" | "article" | "video";
+export type ItemStatus = "inbox" | "trying" | "useful" | "archived";
+export type EnrichmentStatus = "none" | "ok" | "failed";
+
+export interface DiscoveryItem {
+  id: string;
+  url: string;
+  title: string;
+  category: ItemCategory;
+  status: ItemStatus;
+  source_host: string;
+  github_owner: string | null;
+  github_repo: string | null;
+  description: string;
+  language: string | null;
+  stars: number | null;
+  tags: string[];
+  notes: string;
+  enrichment_status: EnrichmentStatus;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface InboxCounts {
+  all: number;
+  inbox: number;
+  trying: number;
+  useful: number;
+  archived: number;
+}
+
+export interface InboxListResponse {
+  items: DiscoveryItem[];
+  counts: InboxCounts;
+}
+
+export interface CreateItemPayload {
+  url: string;
+  title?: string;
+  category?: ItemCategory;
+  tags?: string[];
+  notes?: string;
+  auto_enrich?: boolean;
+}
+
+export interface UpdateItemPayload {
+  title?: string;
+  category?: ItemCategory;
+  status?: ItemStatus;
+  tags?: string[];
+  notes?: string;
+}
+
+export type HashAlgorithm = "md5" | "sha256" | "sha512" | "blake3";
+
+export interface HashTextPayload {
+  input: string;
+  algorithms: HashAlgorithm[];
+  hmac_key?: string;
+}
+
+export interface HashDigest {
+  algorithm: HashAlgorithm;
+  hex: string;
+  base64: string;
+}
+
+export interface HashResponse {
+  mode: "digest" | "hmac";
+  byte_len: number;
+  elapsed_us: number;
+  filename: string | null;
+  results: HashDigest[];
+}
+
+export type CodecKind = "base64" | "base64url" | "hex" | "url";
+export type TransformMode = "encode" | "decode";
+
+export interface EncodePayload {
+  mode: TransformMode;
+  codec: CodecKind;
+  input: string;
+}
+
+export interface EncodeResponse {
+  output: string;
+  input_bytes: number;
+  output_bytes: number;
+}
+
+export type IdKind = "uuid_v4" | "uuid_v7" | "ulid" | "nano_id";
+
+export interface GenerateIdsPayload {
+  kind: IdKind;
+  count: number;
+  length?: number;
+}
+
+export interface GenerateIdsResponse {
+  kind: IdKind;
+  count: number;
+  ids: string[];
+}
+
+export interface JwtInspectPayload {
+  token: string;
+  secret_or_pem?: string;
+  algorithm?: string;
+}
+
+export interface JwtTimingInfo {
+  iat: string | null;
+  nbf: string | null;
+  exp: string | null;
+  status: "active" | "expired" | "not_yet_valid" | "no_expiry";
+  expires_in_secs: number | null;
+}
+
+export interface JwtInspectResponse {
+  algorithm: string;
+  header: Record<string, unknown>;
+  claims: Record<string, unknown>;
+  timing: JwtTimingInfo;
+  verification_status: "unverified" | "valid" | "invalid";
+  verification_detail: string;
+}
+
+export type PasswordAlgorithm = "bcrypt" | "argon2id";
+
+export interface PasswordHashPayload {
+  algorithm: PasswordAlgorithm;
+  password: string;
+  bcrypt_cost?: number;
+}
+
+export interface PasswordHashResponse {
+  algorithm: PasswordAlgorithm;
+  hash: string;
+  elapsed_ms: number;
+}
+
+export interface PasswordVerifyPayload {
+  password: string;
+  hash: string;
+}
+
+export interface PasswordVerifyResponse {
+  matched: boolean;
+  detected_algorithm: "bcrypt" | "argon2";
+  elapsed_ms: number;
+}
+
+export type QrFormat = "svg" | "png";
+export type QrEccLevel = "L" | "M" | "Q" | "H";
+
+export interface QrGeneratePayload {
+  text: string;
+  format: QrFormat;
+  size_px: number;
+  ecc: QrEccLevel;
+  fg_hex: string;
+  bg_hex: string;
+  margin: number;
+}
+
+export interface QrScanResponse {
+  filename: string;
+  detected_mime: string;
+  byte_len: number;
+  results: string[];
+}
+
+export type StructuredFormat = "json" | "yaml" | "toml";
+
+export interface StructuredPayload {
+  input: string;
+  input_format: StructuredFormat;
+  output_format: StructuredFormat;
+  indent?: number;
+  minify?: boolean;
+}
+
+export interface StructuredResponse {
+  output: string;
+  valid: boolean;
+  input_bytes: number;
+  output_bytes: number;
+}
+
+export interface JqPayload {
+  json_input: string;
+  query: string;
+}
+
+export interface JqResponse {
+  results: unknown[];
+  count: number;
+  formatted: string;
+}
+
+export interface SqlFormatPayload {
+  sql: string;
+  indent?: number;
+  uppercase?: boolean;
+}
+
+export interface SqlFormatResponse {
+  formatted: string;
+  line_count: number;
+}
+
+export interface RegexTestPayload {
+  pattern: string;
+  text: string;
+  case_insensitive?: boolean;
+  multiline?: boolean;
+  dot_matches_new_line?: boolean;
+  replace_with?: string;
+}
+
+export interface RegexMatchItem {
+  start: number;
+  end: number;
+  text: string;
+  groups: Array<string | null>;
+}
+
+export interface RegexTestResponse {
+  match_count: number;
+  truncated: boolean;
+  matches: RegexMatchItem[];
+  replaced: string | null;
+}
+
+export type DiffMode = "lines" | "words";
+
+export interface DiffPayload {
+  left: string;
+  right: string;
+  mode?: DiffMode;
+  ignore_whitespace?: boolean;
+}
+
+export interface DiffChunk {
+  tag: "equal" | "delete" | "insert";
+  old_index: number | null;
+  new_index: number | null;
+  value: string;
+}
+
+export interface DiffResponse {
+  added: number;
+  removed: number;
+  unchanged: number;
+  chunks: DiffChunk[];
+}
+
+export interface TimeConvertPayload {
+  input?: string;
+  timezone?: string;
+}
+
+export interface TimeConvertResponse {
+  unix_seconds: number;
+  unix_millis: number;
+  utc_rfc3339: string;
+  timezone: string;
+  local_formatted: string;
+  relative: string;
+}
+
+export interface CronExplainPayload {
+  expression: string;
+  timezone?: string;
+  count?: number;
+}
+
+export interface CronOccurrence {
+  local: string;
+  utc: string;
+}
+
+export interface CronExplainResponse {
+  expression: string;
+  timezone: string;
+  description: string;
+  next_runs: CronOccurrence[];
+}
+
+export interface CliProbeResult {
+  name: string;
+  binary: string;
+  role: string;
+  available: boolean;
+  version: string | null;
+}
+
+export interface TempStats {
+  root_dir: string;
+  entry_count: number;
+  total_bytes: number;
+}
+
+export interface CleanupReport {
+  removed_entries: number;
+  freed_bytes: number;
+}
+
+export interface SystemStatusResponse {
+  bind: string;
+  cli_tools: CliProbeResult[];
+  temp: TempStats;
+  inbox_count: number;
+  active_jobs_count: number;
+}
+
+export interface ToolMeta {
+  id: string;
+  name: string;
+  category: string;
+  status: "active" | "planned";
+  summary: string;
+  route: string | null;
+}
+
+export type OutputImageFormat = "webp" | "png" | "jpg" | "keep";
+
+export interface ProcessedImageItem {
+  original_name: string;
+  output_name: string;
+  original_bytes: number;
+  output_bytes: number;
+  original_width: number;
+  original_height: number;
+  output_width: number;
+  output_height: number;
+  output_format: string;
+  exif_stripped: boolean;
+}
+
+export interface BatchImagesResponse {
+  batch_id: string;
+  download_url: string;
+  download_filename: string;
+  download_mime: string;
+  is_zip: boolean;
+  file_count: number;
+  total_original_bytes: number;
+  total_output_bytes: number;
+  items: ProcessedImageItem[];
+}
+
+export interface PortEntry {
+  protocol: string;
+  local_addr: string;
+  port: number;
+  state: string;
+  pid: number;
+  process_name: string;
+  exe_path: string | null;
+  is_protected: boolean;
+}
+
+export interface KillProcessResponse {
+  pid: number;
+  process_name: string;
+  killed: boolean;
+}
+
+export type LanDropBindMode = "lan" | "loopback";
+export type DropFileOrigin = "pc" | "phone";
+
+export interface SharedDropFile {
+  id: string;
+  filename: string;
+  size_bytes: number;
+  content_type: string;
+  origin: DropFileOrigin;
+  uploaded_at: string;
+}
+
+export interface LanDropSessionInfo {
+  session_id: string;
+  url: string;
+  host_ip: string;
+  port: number;
+  bind_mode: LanDropBindMode;
+  expires_at: string;
+  ttl_minutes: number;
+  qr_svg: string;
+  files: SharedDropFile[];
+}
+
+export interface LanDropStatus {
+  active: boolean;
+  detected_lan_ip: string | null;
+  session: LanDropSessionInfo | null;
+}
+
+export interface StartLanDropPayload {
+  ttl_minutes?: number;
+  bind_mode?: LanDropBindMode;
+}
+
+export type JobStatus =
+  | "queued"
+  | "running"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export interface JobRecord {
+  id: string;
+  kind: string;
+  title: string;
+  status: JobStatus;
+  progress_pct: number;
+  stage_message: string;
+  input_summary: Record<string, unknown>;
+  has_output: boolean;
+  output_filename: string | null;
+  output_mime: string | null;
+  error_message: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateDemoJobPayload {
+  steps?: number;
+  step_delay_ms?: number;
+  should_fail?: boolean;
+}
+
+export interface ClearJobsHistoryResponse {
+  removed: number;
+}
+
+export type AiBackendKind = "none" | "openai_compat" | "agy_cli";
+export type AiProviderPreset = "gemini" | "openrouter" | "ollama" | "custom";
+
+export interface AiSettingsResponse {
+  active_backend: AiBackendKind;
+  provider_preset: AiProviderPreset;
+  base_url: string;
+  model: string;
+  has_key: boolean;
+  key_preview: string | null;
+  agy_available: boolean;
+  updated_at: string;
+}
+
+export interface UpdateAiSettingsPayload {
+  active_backend: AiBackendKind;
+  provider_preset?: AiProviderPreset;
+  base_url?: string;
+  model?: string;
+  api_key?: string;
+}
+
+export interface AiTestPayload {
+  prompt?: string;
+}
+
+export interface AiTestResponse {
+  ok: boolean;
+  provider: string;
+  model: string;
+  reply: string;
+  latency_ms: number;
+}

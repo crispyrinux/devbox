@@ -1,0 +1,63 @@
+[package]
+name = "devbox"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "devbox"
+path = "src/lib.rs"
+
+[[bin]]
+name = "devbox"
+path = "src/main.rs"
+
+[dependencies]
+argon2 = { version = "0.5", features = ["std"] }
+axum = { version = "0.8", features = ["multipart"] }
+base64 = "0.22"
+bcrypt = "0.17"
+blake3 = "1"
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
+croner = "2"
+fancy-regex = "0.14"
+hex = "0.4"
+hmac = "0.12"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+infer = "0.19"
+jsonwebtoken = { version = "10", default-features = false, features = ["rust_crypto", "use_pem"] }
+keyring = { version = "3", features = ["windows-native"] }
+local-ip-address = "0.6"
+md-5 = "0.10"
+nanoid = "0.4"
+netstat2 = "0.11"
+percent-encoding = "2"
+qrcode = { version = "0.14", default-features = false }
+rayon = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls"] }
+rqrr = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml_ng = "0.10"
+sha2 = "0.10"
+similar = "2"
+sqlformat = "0.3"
+sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "migrate", "chrono"] }
+sysinfo = { version = "0.33", default-features = false, features = ["system"] }
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "process", "signal", "fs", "time"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+tokio-util = "0.7"
+toml = "0.8"
+tower-http = { version = "0.6", features = ["fs", "trace", "limit"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ulid = "1"
+url = "2"
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }

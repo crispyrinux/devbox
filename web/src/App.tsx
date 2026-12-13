@@ -1,0 +1,112 @@
+import { useCallback, useEffect, useState } from "react";
+import { TopBar, type ActiveView } from "./components/TopBar";
+import { AuthToolsPage } from "./features/auth/AuthToolsPage";
+import { AiSettingsPage } from "./features/ai/AiSettingsPage";
+import { CryptoEncodePage } from "./features/crypto/CryptoEncodePage";
+import { DevTextPage } from "./features/dev_text/DevTextPage";
+import { InboxPage } from "./features/inbox/InboxPage";
+import { ImageToolsPage } from "./features/images/ImageToolsPage";
+import { JobsPage } from "./features/jobs/JobsPage";
+import { NetworkPage, type NetworkSubTab } from "./features/network/NetworkPage";
+import { QrToolsPage } from "./features/qr/QrToolsPage";
+import { SystemPage } from "./features/system/SystemPage";
+import { useTheme } from "./hooks/useTheme";
+
+function parseHashState(): { view: ActiveView; networkTab: NetworkSubTab } {
+  if (typeof window === "undefined") {
+    return { view: "inbox", networkTab: "ports" };
+  }
+  const hash = window.location.hash.replace(/^#/, "").toLowerCase();
+  if (hash === "crypto") return { view: "crypto", networkTab: "ports" };
+  if (hash === "auth") return { view: "auth", networkTab: "ports" };
+  if (hash === "qr") return { view: "qr", networkTab: "ports" };
+  if (hash === "text") return { view: "text", networkTab: "ports" };
+  if (hash === "images") return { view: "images", networkTab: "ports" };
+  if (hash === "network/lan-drop") return { view: "network", networkTab: "lan-drop" };
+  if (hash === "network") return { view: "network", networkTab: "ports" };
+  if (hash === "jobs") return { view: "jobs", networkTab: "ports" };
+  if (hash === "ai") return { view: "ai", networkTab: "ports" };
+  if (hash === "system") return { view: "system", networkTab: "ports" };
+  return { view: "inbox", networkTab: "ports" };
+}
+
+export function App() {
+  const initial = parseHashState();
+  const [activeView, setActiveView] = useState<ActiveView>(initial.view);
+  const [networkTab, setNetworkTab] = useState<NetworkSubTab>(initial.networkTab);
+  const { theme, toggleTheme } = useTheme();
+
+  useEffect(() => {
+    function handleHashChange() {
+      const next = parseHashState();
+      setActiveView(next.view);
+      setNetworkTab(next.networkTab);
+    }
+    window.addEventListener("hashchange", handleHashChange);
+    return () => window.removeEventListener("hashchange", handleHashChange);
+  }, []);
+
+  const selectView = useCallback((view: ActiveView, subHash?: string) => {
+    setActiveView(view);
+    if (view === "network") {
+      setNetworkTab(subHash === "lan-drop" ? "lan-drop" : "ports");
+    }
+    if (typeof window !== "undefined") {
+      const targetHash = subHash ? `#${view}/${subHash}` : `#${view}`;
+      if (window.location.hash !== targetHash) {
+        window.history.pushState(null, "", targetHash);
+      }
+    }
+  }, []);
+
+  const handleOpenTool = useCallback(
+    (toolId: string) => {
+      if (toolId === "hash-encoding") {
+        selectView("crypto");
+      } else if (toolId === "jwt-inspector") {
+        selectView("auth");
+      } else if (toolId === "qr") {
+        selectView("qr");
+      } else if (toolId === "formatters") {
+        selectView("text");
+      } else if (toolId === "image-tools") {
+        selectView("images");
+      } else if (toolId === "port-inspector") {
+        selectView("network", undefined);
+      } else if (toolId === "lan-drop") {
+        selectView("network", "lan-drop");
+      } else if (toolId === "ai-settings") {
+        selectView("ai");
+      } else {
+        selectView("inbox");
+      }
+    },
+    [selectView]
+  );
+
+  return (
+    <div className="min-h-screen flex flex-col">
+      <TopBar
+        activeView={activeView}
+        onSelectView={selectView}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+      />
+
+      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6">
+        {activeView === "inbox" && <InboxPage />}
+        {activeView === "crypto" && <CryptoEncodePage />}
+        {activeView === "auth" && <AuthToolsPage />}
+        {activeView === "qr" && <QrToolsPage />}
+        {activeView === "text" && <DevTextPage />}
+        {activeView === "images" && <ImageToolsPage />}
+        {activeView === "network" && <NetworkPage initialSubTab={networkTab} />}
+        {activeView === "jobs" && <JobsPage />}
+        {activeView === "ai" && <AiSettingsPage />}
+        {activeView === "system" && <SystemPage onOpenTool={handleOpenTool} />}
+      </main>
+    </div>
+  );
+}
+
+export default App;

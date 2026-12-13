@@ -1,0 +1,75 @@
+use axum::extract::{Query, State};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+
+use crate::error::AppError;
+use crate::jobs::repo::count_active_jobs;
+use crate::state::AppState;
+use crate::system::probe::{probe_all_clis, CliProbeResult};
+use crate::temp_manager::{CleanupReport, TempStats};
+use crate::tools::discovery_inbox::repo::count_total_items;
+
+#[derive(Serialize)]
+pub struct HealthResponse {
+    pub status: &'static str,
+    pub version: &'static str,
+    pub bind: String,
+}
+
+#[derive(Serialize)]
+pub struct SystemStatusResponse {
+    pub bind: String,
+    pub cli_tools: Vec<CliProbeResult>,
+    pub temp: TempStats,
+    pub inbox_count: i64,
+    pub active_jobs_count: i64,
+}
+
+#[derive(Deserialize)]
+pub struct CleanupQuery {
+    #[serde(default)]
+    pub force: bool,
+}
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/health", get(health))
+        .route("/system/status", get(system_status))
+        .route("/system/temp/cleanup", post(cleanup_temp))
+}
+
+async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
+    Json(HealthResponse {
+        status: "ok",
+        version: env!("CARGO_PKG_VERSION"),
+        bind: state.config.bind_addr(),
+    })
+}
+
+async fn system_status(
+    State(state): State<AppState>,
+) -> Result<Json<SystemStatusResponse>, AppError> {
+    let (cli_tools, temp, inbox_count, active_jobs_count) = tokio::try_join!(
+        async { Ok::<_, AppError>(probe_all_clis().await) },
+        state.temp.stats(),
+        count_total_items(&state.db),
+        count_active_jobs(&state.db),
+    )?;
+
+    Ok(Json(SystemStatusResponse {
+        bind: state.config.bind_addr(),
+        cli_tools,
+        temp,
+        inbox_count,
+        active_jobs_count,
+    }))
+}
+
+async fn cleanup_temp(
+    State(state): State<AppState>,
+    Query(query): Query<CleanupQuery>,
+) -> Result<Json<CleanupReport>, AppError> {
+    let report = state.temp.cleanup(query.force).await?;
+    Ok(Json(report))
+}
