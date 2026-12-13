@@ -3,6 +3,7 @@ pub mod crypto_encode;
 pub mod dev_text;
 pub mod discovery_inbox;
 pub mod images;
+pub mod media;
 pub mod network;
 pub mod qr;
 
@@ -92,9 +93,9 @@ pub fn tool_catalog() -> Vec<ToolMeta> {
             id: "youtube-media",
             name: "YouTube & FFmpeg Media Utilities",
             category: "Media & Creative",
-            status: "planned",
+            status: "active",
             summary: "Async job queue orchestrating yt-dlp and ffmpeg for downloads, compression, and PNG sequences.",
-            route: None,
+            route: Some("/media"),
         },
         ToolMeta {
             id: "pdf-docx",
@@ -132,6 +133,7 @@ pub fn json_router() -> Router<AppState> {
         .nest("/tools/qr", qr::json_router())
         .nest("/tools/text", dev_text::router())
         .nest("/tools/images", images::json_router())
+        .nest("/tools/media", media::json_router())
         .nest("/tools/network", network::json_router())
 }
 

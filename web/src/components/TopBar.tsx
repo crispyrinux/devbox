@@ -1,6 +1,6 @@
 import type { Theme } from "../hooks/useTheme";
 
-export type ActiveView = "inbox" | "crypto" | "auth" | "qr" | "text" | "images" | "network" | "jobs" | "ai" | "system";
+export type ActiveView = "inbox" | "crypto" | "auth" | "qr" | "text" | "images" | "network" | "jobs" | "media" | "ai" | "system";
 
 interface TopBarProps {
   activeView: ActiveView;
@@ -16,6 +16,7 @@ const NAV_ITEMS: Array<{ id: ActiveView; label: string }> = [
   { id: "qr", label: "QR Tools" },
   { id: "text", label: "Formatters" },
   { id: "images", label: "Images" },
+  { id: "media", label: "Media" },
   { id: "network", label: "Network" },
   { id: "jobs", label: "Jobs" },
   { id: "ai", label: "AI Settings" },
@@ -59,7 +60,7 @@ export function TopBar({
                   type="button"
                   onClick={() => onSelectView(item.id)}
                   aria-current={active ? "page" : undefined}
-                  className="min-h-[44px] rounded-[4px] border px-3 py-2 text-sm font-medium transition-colors cursor-pointer"
+                  className="min-h-[44px] rounded-[4px] border px-3 py-2 text-sm font-medium transition-[border-color] cursor-pointer"
                   style={
                     active
                       ? {

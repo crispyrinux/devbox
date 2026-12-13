@@ -73,7 +73,7 @@
   font-weight: 600;
   font-size: 0.9375rem;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease;
+  transition: border-color 120ms ease;
 }
 
 .wb-btn-primary:hover:not(:disabled) {
@@ -96,7 +96,7 @@
   font-weight: 500;
   font-size: 0.875rem;
   cursor: pointer;
-  transition: border-color 120ms ease, background-color 120ms ease;
+  transition: border-color 120ms ease;
 }
 
 .wb-btn-secondary:hover:not(:disabled) {

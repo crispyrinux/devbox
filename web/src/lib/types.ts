@@ -468,3 +468,36 @@ export interface AiTestResponse {
   reply: string;
   latency_ms: number;
 }
+
+export interface MediaCapabilities {
+  yt_dlp_available: boolean;
+  yt_dlp_version: string | null;
+  ffmpeg_available: boolean;
+  ffmpeg_version: string | null;
+  install_hint: string;
+}
+
+export type YoutubeDownloadMode =
+  | "mp4_best"
+  | "mp4_1080"
+  | "mp4_720"
+  | "mp3_audio";
+
+export interface YoutubeInfoPayload {
+  url: string;
+}
+
+export interface YoutubeVideoInfo {
+  id: string;
+  title: string;
+  uploader: string | null;
+  duration_secs: number | null;
+  thumbnail_url: string | null;
+  webpage_url: string;
+}
+
+export interface YoutubeDownloadPayload {
+  url: string;
+  mode: YoutubeDownloadMode;
+  title_hint?: string;
+}

@@ -7,6 +7,7 @@ import { DevTextPage } from "./features/dev_text/DevTextPage";
 import { InboxPage } from "./features/inbox/InboxPage";
 import { ImageToolsPage } from "./features/images/ImageToolsPage";
 import { JobsPage } from "./features/jobs/JobsPage";
+import { MediaPage } from "./features/media/MediaPage";
 import { NetworkPage, type NetworkSubTab } from "./features/network/NetworkPage";
 import { QrToolsPage } from "./features/qr/QrToolsPage";
 import { SystemPage } from "./features/system/SystemPage";
@@ -22,6 +23,7 @@ function parseHashState(): { view: ActiveView; networkTab: NetworkSubTab } {
   if (hash === "qr") return { view: "qr", networkTab: "ports" };
   if (hash === "text") return { view: "text", networkTab: "ports" };
   if (hash === "images") return { view: "images", networkTab: "ports" };
+  if (hash === "media") return { view: "media", networkTab: "ports" };
   if (hash === "network/lan-drop") return { view: "network", networkTab: "lan-drop" };
   if (hash === "network") return { view: "network", networkTab: "ports" };
   if (hash === "jobs") return { view: "jobs", networkTab: "ports" };
@@ -71,6 +73,8 @@ export function App() {
         selectView("text");
       } else if (toolId === "image-tools") {
         selectView("images");
+      } else if (toolId === "youtube-media") {
+        selectView("media");
       } else if (toolId === "port-inspector") {
         selectView("network", undefined);
       } else if (toolId === "lan-drop") {
@@ -100,6 +104,7 @@ export function App() {
         {activeView === "qr" && <QrToolsPage />}
         {activeView === "text" && <DevTextPage />}
         {activeView === "images" && <ImageToolsPage />}
+        {activeView === "media" && <MediaPage />}
         {activeView === "network" && <NetworkPage initialSubTab={networkTab} />}
         {activeView === "jobs" && <JobsPage />}
         {activeView === "ai" && <AiSettingsPage />}

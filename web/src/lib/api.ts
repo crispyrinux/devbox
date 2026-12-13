@@ -23,6 +23,7 @@ import type {
   JwtInspectResponse,
   KillProcessResponse,
   LanDropStatus,
+  MediaCapabilities,
   OutputImageFormat,
   PasswordHashPayload,
   PasswordHashResponse,
@@ -52,6 +53,9 @@ import type {
   ToolMeta,
   UpdateAiSettingsPayload,
   UpdateItemPayload,
+  YoutubeDownloadPayload,
+  YoutubeInfoPayload,
+  YoutubeVideoInfo,
 } from "./types";
 
 interface ApiErrorPayload {
@@ -495,6 +499,28 @@ export function testAiConnection(
   payload: AiTestPayload
 ): Promise<AiTestResponse> {
   return requestJson<AiTestResponse>("/api/settings/ai/test", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchMediaCapabilities(): Promise<MediaCapabilities> {
+  return requestJson<MediaCapabilities>("/api/tools/media/capabilities");
+}
+
+export function fetchYoutubeInfo(
+  payload: YoutubeInfoPayload
+): Promise<YoutubeVideoInfo> {
+  return requestJson<YoutubeVideoInfo>("/api/tools/media/youtube/info", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function enqueueYoutubeDownload(
+  payload: YoutubeDownloadPayload
+): Promise<JobRecord> {
+  return requestJson<JobRecord>("/api/tools/media/youtube/download", {
     method: "POST",
     body: JSON.stringify(payload),
   });

@@ -1,5 +1,6 @@
 :root,
 [data-theme="light"] {
+  color-scheme: light;
   --bg-canvas: #faf7f2;
   --bg-surface: #f3eee6;
   --bg-elevated: #ffffff;
@@ -20,6 +21,7 @@
 }
 
 [data-theme="dark"] {
+  color-scheme: dark;
   --bg-canvas: #141413;
   --bg-surface: #1e1d1b;
   --bg-elevated: #262522;

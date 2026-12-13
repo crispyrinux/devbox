@@ -123,6 +123,9 @@ async fn health_and_tools_endpoints_return_expected_metadata() {
     assert!(arr
         .iter()
         .any(|t| t["id"] == "ai-settings" && t["status"] == "active"));
+    assert!(arr
+        .iter()
+        .any(|t| t["id"] == "youtube-media" && t["status"] == "active"));
 }
 
 #[tokio::test]
@@ -1327,4 +1330,76 @@ async fn ai_settings_secret_isolation_and_mock_openai_test_work() {
     assert!(after_del["key_preview"].is_null());
 
     mock_task.abort();
+}
+
+#[tokio::test]
+async fn media_youtube_capabilities_and_validation_work() {
+    let (app, _tmp) = setup_test_app().await;
+
+    let (cap_status, caps) =
+        send_json(&app, Method::GET, "/api/tools/media/capabilities", None).await;
+    assert_eq!(cap_status, StatusCode::OK);
+    assert!(caps["install_hint"]
+        .as_str()
+        .unwrap_or("")
+        .contains("winget install yt-dlp.yt-dlp Gyan.FFmpeg"));
+
+    // Reject non-YouTube host and insecure http:// scheme
+    let (bad_host_status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/media/youtube/info",
+        Some(json!({ "url": "https://example.com/watch?v=abc" })),
+    )
+    .await;
+    assert_eq!(bad_host_status, StatusCode::BAD_REQUEST);
+
+    let (bad_scheme_status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/media/youtube/info",
+        Some(json!({ "url": "http://youtube.com/watch?v=abc" })),
+    )
+    .await;
+    assert_eq!(bad_scheme_status, StatusCode::BAD_REQUEST);
+
+    // Reject invalid mode / CLI flag injection attempts (Axum Json rejection returns 422 text)
+    let bad_mode_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/media/youtube/download")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "mode": "--exec=calc" })
+                        .to_string(),
+                ))
+                .expect("bad mode req"),
+        )
+        .await
+        .expect("bad mode resp");
+    assert!(bad_mode_resp.status().is_client_error());
+
+    // Valid URL & allowlisted mode behavior matches local binary availability
+    let (dl_status, dl_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/media/youtube/download",
+        Some(json!({
+            "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "mode": "mp4_720"
+        })),
+    )
+    .await;
+    let yt_installed = caps["yt_dlp_available"].as_bool().unwrap_or(false)
+        && caps["ffmpeg_available"].as_bool().unwrap_or(false);
+    if !yt_installed {
+        assert_eq!(dl_status, StatusCode::BAD_GATEWAY);
+    } else {
+        assert_eq!(dl_status, StatusCode::OK);
+        if let Some(id) = dl_body["id"].as_str() {
+            let _ = send_json(&app, Method::POST, &format!("/api/jobs/{id}/cancel"), None).await;
+        }
+    }
 }
