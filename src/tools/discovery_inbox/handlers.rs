@@ -5,9 +5,18 @@ use chrono::Utc;
 use url::Url;
 use uuid::Uuid;
 
+use crate::ai::agy_cli::AgyCliConfig;
+use crate::ai::openai_compat::OpenAiConfig;
+use crate::ai::{self, is_loopback_base_url, AiBackendKind, AiProvider};
 use crate::error::AppError;
 use crate::state::AppState;
 use crate::tools::discovery_inbox::github::{fetch_repo_metadata, parse_github_url, GitHubTarget};
+use crate::tools::discovery_inbox::media_enrich::{
+    extract_candidates_with_ai, extract_deterministic_candidates, fetch_social_caption,
+    merge_candidates, probe_inbox_media_capabilities, truncate_utf8_to_bytes,
+    validate_social_media_url, ExtractMediaRequest, ExtractMediaResponse, InboxMediaCapabilities,
+    MAX_CAPTION_BYTES,
+};
 use crate::tools::discovery_inbox::model::{
     CreateItemRequest, DiscoveryItem, EnrichmentStatus, InboxListResponse, ItemCategory,
     ItemStatus, ListInboxQuery, UpdateItemRequest,
@@ -120,6 +129,24 @@ pub async fn update_inbox_item(
 ) -> Result<Json<DiscoveryItem>, AppError> {
     let mut item = repo::get_by_id(&state.db, &id).await?;
 
+    if let Some(raw_url) = payload.url {
+        let parsed_url = validate_and_normalize_url(&raw_url)?;
+        let normalized_url = canonical_url_string(&parsed_url);
+        let source_host = parsed_url
+            .host_str()
+            .ok_or_else(|| AppError::Validation("URL must contain a valid host.".to_string()))?
+            .to_ascii_lowercase();
+        let github_target = parse_github_url(&parsed_url);
+
+        if normalized_url != item.url {
+            item.url = normalized_url;
+            item.source_host = source_host;
+            item.github_owner = github_target.as_ref().map(|t| t.owner.clone());
+            item.github_repo = github_target.as_ref().map(|t| t.repo.clone());
+            item.enrichment_status = EnrichmentStatus::None;
+        }
+    }
+
     if let Some(title) = payload.title {
         let trimmed = title.trim();
         if trimmed.is_empty() {
@@ -183,6 +210,147 @@ pub async fn delete_inbox_item(
 ) -> Result<StatusCode, AppError> {
     repo::delete_item(&state.db, &id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn get_media_capabilities(State(state): State<AppState>) -> Json<InboxMediaCapabilities> {
+    Json(probe_inbox_media_capabilities(&state.db).await)
+}
+
+pub async fn extract_media_caption(
+    State(state): State<AppState>,
+    Json(payload): Json<ExtractMediaRequest>,
+) -> Result<Json<ExtractMediaResponse>, AppError> {
+    let manual_caption = payload
+        .manual_caption
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let raw_url = payload
+        .url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if manual_caption.is_none() && raw_url.is_none() {
+        return Err(AppError::Validation(
+            "Provide an Instagram/TikTok URL or paste caption text to extract candidates."
+                .to_string(),
+        ));
+    }
+
+    let (platform, source_url, uploader, media_title, raw_caption) =
+        if let Some(caption) = manual_caption {
+            if caption.len() > MAX_CAPTION_BYTES {
+                return Err(AppError::Validation(format!(
+                    "Caption text exceeds {} KiB limit.",
+                    MAX_CAPTION_BYTES / 1024
+                )));
+            }
+            let (plat_label, opt_url) = match raw_url {
+                Some(u) => {
+                    let (plat, parsed) = validate_social_media_url(u)?;
+                    (plat.as_str().to_string(), Some(parsed.to_string()))
+                }
+                None => ("manual".to_string(), None),
+            };
+            (
+                plat_label,
+                opt_url,
+                None,
+                None,
+                truncate_utf8_to_bytes(caption, MAX_CAPTION_BYTES),
+            )
+        } else {
+            let url_str = raw_url.ok_or_else(|| {
+                AppError::Validation("Instagram or TikTok URL is required.".to_string())
+            })?;
+            let (plat, parsed_url) = validate_social_media_url(url_str)?;
+            let fetched = fetch_social_caption(plat, &parsed_url).await?;
+            (
+                fetched.platform.as_str().to_string(),
+                Some(fetched.source_url),
+                fetched.uploader,
+                fetched.media_title,
+                fetched.raw_caption,
+            )
+        };
+
+    let deterministic = extract_deterministic_candidates(&raw_caption);
+    let ai_settings = ai::repo::get_settings(&state.db).await?;
+    let ai_backend = ai_settings.active_backend.as_str().to_string();
+
+    let mut candidates = deterministic;
+    let mut ai_used = false;
+    let mut ai_warning: Option<String> = None;
+
+    if payload.use_ai.unwrap_or(true) {
+        let provider_res: Result<Option<AiProvider>, String> = match ai_settings.active_backend {
+            AiBackendKind::None => Ok(None),
+            AiBackendKind::OpenaiCompat => {
+                let api_key = state.secrets.get_secret().await?;
+                if api_key.is_none() && !is_loopback_base_url(&ai_settings.base_url) {
+                    Err(
+                        "Save an API key in AI Settings (#ai) to enable AI repo extraction."
+                            .to_string(),
+                    )
+                } else {
+                    Ok(Some(AiProvider::OpenAiCompat(OpenAiConfig {
+                        base_url: ai_settings.base_url,
+                        model: ai_settings.model,
+                        api_key,
+                    })))
+                }
+            }
+            AiBackendKind::AgyCli => Ok(Some(AiProvider::AgyCli(AgyCliConfig {
+                binary: "agy".to_string(),
+                model: if ai_settings.model.trim().is_empty() {
+                    None
+                } else {
+                    Some(ai_settings.model)
+                },
+                timeout_secs: 45,
+            }))),
+        };
+
+        match provider_res {
+            Ok(None) => {
+                ai_warning = Some(
+                    "AI Layer is disabled. Showing deterministic URL/repo matches only; enable AI in #ai for smart caption extraction."
+                        .to_string(),
+                );
+            }
+            Ok(Some(provider)) => {
+                match extract_candidates_with_ai(&state.http, &provider, &raw_caption, &platform)
+                    .await
+                {
+                    Ok(ai_items) => {
+                        candidates = merge_candidates(candidates, ai_items);
+                        ai_used = true;
+                    }
+                    Err(err) => {
+                        ai_warning = Some(format!(
+                            "AI extraction fell back to pattern matching: {err}"
+                        ));
+                    }
+                }
+            }
+            Err(msg) => {
+                ai_warning = Some(msg);
+            }
+        }
+    }
+
+    Ok(Json(ExtractMediaResponse {
+        platform,
+        source_url,
+        uploader,
+        media_title,
+        raw_caption,
+        candidates,
+        ai_used,
+        ai_backend,
+        ai_warning,
+    }))
 }
 
 fn validate_and_normalize_url(raw: &str) -> Result<Url, AppError> {

@@ -1936,3 +1936,195 @@ async fn docs_md_to_pdf_preview_validation_and_guardrails_work() {
         assert_eq!(pan_status, StatusCode::BAD_GATEWAY);
     }
 }
+
+#[tokio::test]
+async fn inbox_media_extraction_ai_mock_and_url_update_work() {
+    use axum::routing::post;
+    use tokio::net::TcpListener;
+
+    let (app, _tmp) = setup_test_app().await;
+
+    // 1. Capabilities check
+    let (cap_status, caps) = send_json(
+        &app,
+        Method::GET,
+        "/api/tools/inbox/media-capabilities",
+        None,
+    )
+    .await;
+    assert_eq!(cap_status, StatusCode::OK);
+    assert!(caps["install_hint"]
+        .as_str()
+        .unwrap_or("")
+        .contains("yt-dlp"));
+
+    // 2. Reject empty request and non-IG/TikTok hosts
+    let (empty_status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/inbox/extract-media",
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(empty_status, StatusCode::BAD_REQUEST);
+
+    let (bad_host_status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/inbox/extract-media",
+        Some(json!({ "url": "https://example.com/reel/123" })),
+    )
+    .await;
+    assert_eq!(bad_host_status, StatusCode::BAD_REQUEST);
+
+    // 3. Deterministic extraction works with manual caption while AI Layer is disabled
+    let (det_status, det_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/inbox/extract-media",
+        Some(json!({
+            "url": "https://www.instagram.com/reel/CxExample123/",
+            "manual_caption": "Build fast APIs in Rust with https://github.com/tokio-rs/axum!",
+            "use_ai": true
+        })),
+    )
+    .await;
+    assert_eq!(det_status, StatusCode::OK);
+    assert_eq!(det_body["platform"], "instagram");
+    assert_eq!(det_body["ai_used"], false);
+    assert!(det_body["ai_warning"].is_string());
+    let det_cands = det_body["candidates"].as_array().expect("candidates");
+    assert_eq!(det_cands.len(), 1);
+    assert_eq!(det_cands[0]["name"], "tokio-rs/axum");
+    assert_eq!(
+        det_cands[0]["suggested_url"],
+        "https://github.com/tokio-rs/axum"
+    );
+
+    // 4. Mock OpenAI-compatible AI Layer extracts additional candidates & sanitizes unsafe URLs
+    async fn mock_ai_extract_handler() -> axum::Json<Value> {
+        let content = json!({
+            "candidates": [
+                {
+                    "name": "astral-sh/uv",
+                    "category": "tool",
+                    "suggested_url": "https://github.com/astral-sh/uv",
+                    "tags": ["python", "cli"],
+                    "reason": "Ultra-fast Python package manager from reel caption."
+                },
+                {
+                    "name": "Unsafe Link",
+                    "category": "tool",
+                    "suggested_url": "javascript:alert(1)",
+                    "tags": [],
+                    "reason": "Should strip unsafe scheme."
+                }
+            ]
+        })
+        .to_string();
+
+        axum::Json(json!({
+            "model": "mock-extract-model",
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": content
+                }
+            }]
+        }))
+    }
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock ai extract server");
+    let port = listener.local_addr().expect("addr").port();
+    let mock_task = tokio::spawn(async move {
+        let router =
+            axum::Router::new().route("/v1/chat/completions", post(mock_ai_extract_handler));
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let (cfg_status, _) = send_json(
+        &app,
+        Method::PUT,
+        "/api/settings/ai",
+        Some(json!({
+            "active_backend": "openai_compat",
+            "provider_preset": "custom",
+            "base_url": format!("http://127.0.0.1:{port}/v1"),
+            "model": "mock-extract-model"
+        })),
+    )
+    .await;
+    assert_eq!(cfg_status, StatusCode::OK);
+
+    let (ai_status, ai_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/inbox/extract-media",
+        Some(json!({
+            "url": "https://vm.tiktok.com/ZM8example/",
+            "manual_caption": "Using uv for python tooling & check github.com/tokio-rs/axum",
+            "use_ai": true
+        })),
+    )
+    .await;
+    assert_eq!(ai_status, StatusCode::OK);
+    assert_eq!(ai_body["platform"], "tiktok");
+    assert_eq!(ai_body["ai_used"], true);
+    let ai_cands = ai_body["candidates"].as_array().expect("ai candidates");
+    assert!(ai_cands.iter().any(|c| c["name"] == "tokio-rs/axum"));
+    let uv = ai_cands
+        .iter()
+        .find(|c| c["name"] == "astral-sh/uv")
+        .expect("uv candidate");
+    assert_eq!(uv["source"], "ai");
+    assert_eq!(uv["suggested_url"], "https://github.com/astral-sh/uv");
+    let unsafe_cand = ai_cands
+        .iter()
+        .find(|c| c["name"] == "Unsafe Link")
+        .expect("unsafe candidate sanitized");
+    assert!(unsafe_cand["suggested_url"].is_null());
+
+    // 5. Create IG item then update URL, title, category, tags via PATCH and verify FTS5 search
+    let (create_status, created) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/inbox",
+        Some(json!({
+            "url": "https://www.instagram.com/reel/CxExample123/",
+            "auto_enrich": false
+        })),
+    )
+    .await;
+    assert_eq!(create_status, StatusCode::CREATED);
+    assert_eq!(created["category"], "video");
+    let item_id = created["id"].as_str().expect("item id");
+
+    let (patch_status, patched) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/tools/inbox/{item_id}"),
+        Some(json!({
+            "url": "https://github.com/astral-sh/uv",
+            "title": "astral-sh/uv",
+            "category": "tool",
+            "tags": ["python", "cli"],
+            "notes": "Extracted from https://www.instagram.com/reel/CxExample123/"
+        })),
+    )
+    .await;
+    assert_eq!(patch_status, StatusCode::OK);
+    assert_eq!(patched["url"], "https://github.com/astral-sh/uv");
+    assert_eq!(patched["source_host"], "github.com");
+    assert_eq!(patched["github_owner"], "astral-sh");
+    assert_eq!(patched["github_repo"], "uv");
+
+    let (search_status, search_body) =
+        send_json(&app, Method::GET, "/api/tools/inbox?q=astral", None).await;
+    assert_eq!(search_status, StatusCode::OK);
+    let found_items = search_body["items"].as_array().expect("search items");
+    assert_eq!(found_items.len(), 1);
+    assert_eq!(found_items[0]["id"], item_id);
+
+    mock_task.abort();
+}

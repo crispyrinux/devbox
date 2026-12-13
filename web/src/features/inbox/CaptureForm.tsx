@@ -1,5 +1,10 @@
 import { useMemo, useState, type FormEvent } from "react";
-import type { CreateItemPayload, ItemCategory } from "../../lib/types";
+import type {
+  CreateItemPayload,
+  ExtractedCandidate,
+  ItemCategory,
+} from "../../lib/types";
+import { MediaExtractPanel } from "./MediaExtractPanel";
 
 interface CaptureFormProps {
   onSubmit: (payload: CreateItemPayload) => Promise<void>;
@@ -36,6 +41,15 @@ function detectUrlHint(raw: string): string | null {
           : `Detected GitHub repo: ${parts[0]}/${repo}`;
       }
     }
+    if (
+      host === "instagram.com" ||
+      host.endsWith(".instagram.com") ||
+      host === "instagr.am" ||
+      host === "tiktok.com" ||
+      host.endsWith(".tiktok.com")
+    ) {
+      return `Detected social link (${host}): open Extract IG/TikTok below to read caption and repo links.`;
+    }
     return `Host: ${host}`;
   } catch {
     return null;
@@ -51,9 +65,49 @@ export function CaptureForm({ onSubmit }: CaptureFormProps) {
   const [autoEnrich, setAutoEnrich] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [applyNotice, setApplyNotice] = useState<string | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [showMediaExtract, setShowMediaExtract] = useState(false);
 
   const hint = useMemo(() => detectUrlHint(url), [url]);
+
+  function handleApplyExtractedCandidate(
+    candidate: ExtractedCandidate,
+    mode: "replace_url" | "keep_url",
+    _rawCaption: string,
+    sourceUrl?: string
+  ) {
+    if (mode === "replace_url" && candidate.suggested_url) {
+      setUrl(candidate.suggested_url);
+    } else if (sourceUrl && !url.trim()) {
+      setUrl(sourceUrl);
+    }
+
+    setTitle(candidate.name);
+    setCategory(candidate.category);
+    if (candidate.tags.length > 0) {
+      setTagsRaw(candidate.tags.join(", "));
+    }
+
+    const noteParts: string[] = [];
+    if (mode === "replace_url" && sourceUrl) {
+      noteParts.push(`From post: ${sourceUrl}`);
+    } else if (candidate.suggested_url) {
+      noteParts.push(`Detected target: ${candidate.suggested_url}`);
+    }
+    if (candidate.reason) {
+      noteParts.push(candidate.reason);
+    }
+    if (noteParts.length > 0) {
+      setNotes(noteParts.join(" | "));
+    }
+
+    setShowAdvanced(true);
+    setError(null);
+    setApplyNotice(
+      "Applied extracted candidate fields to form. Review values and click Save to Inbox to confirm."
+    );
+  }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -86,6 +140,7 @@ export function CaptureForm({ onSubmit }: CaptureFormProps) {
       setCategory("auto");
       setTagsRaw("");
       setNotes("");
+      setApplyNotice(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save item.");
     } finally {
@@ -107,14 +162,24 @@ export function CaptureForm({ onSubmit }: CaptureFormProps) {
             Store GitHub repos, SKILL.md links, tools, or articles directly from this PC.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowAdvanced((prev) => !prev)}
-          aria-expanded={showAdvanced}
-          className="wb-btn-secondary text-xs"
-        >
-          {showAdvanced ? "Hide optional fields" : "More fields"}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowMediaExtract((prev) => !prev)}
+            aria-expanded={showMediaExtract}
+            className="wb-btn-secondary text-xs min-h-[44px]"
+          >
+            {showMediaExtract ? "Hide IG/TikTok Extractor" : "Extract IG/TikTok"}
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowAdvanced((prev) => !prev)}
+            aria-expanded={showAdvanced}
+            className="wb-btn-secondary text-xs min-h-[44px]"
+          >
+            {showAdvanced ? "Hide optional fields" : "More fields"}
+          </button>
+        </div>
       </div>
 
       <form onSubmit={handleSubmit} className="space-y-3" noValidate>
@@ -257,6 +322,20 @@ export function CaptureForm({ onSubmit }: CaptureFormProps) {
           </p>
         )}
 
+        {applyNotice && (
+          <div
+            role="status"
+            className="rounded-[4px] border px-3 py-2 text-sm"
+            style={{
+              borderColor: "var(--status-ok)",
+              color: "var(--status-ok)",
+              backgroundColor: "var(--bg-elevated)",
+            }}
+          >
+            {applyNotice}
+          </div>
+        )}
+
         {error && (
           <div
             role="alert"
@@ -271,6 +350,14 @@ export function CaptureForm({ onSubmit }: CaptureFormProps) {
           </div>
         )}
       </form>
+
+      {showMediaExtract && (
+        <MediaExtractPanel
+          initialUrl={url}
+          onApplyCandidate={handleApplyExtractedCandidate}
+          onClose={() => setShowMediaExtract(false)}
+        />
+      )}
     </section>
   );
 }

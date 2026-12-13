@@ -30,8 +30,8 @@ Pengembangan dilakukan bertahap: satu fitur kecil per iterasi, disertai `cargo t
 ## Fase 4 — Konversi Dokumen, `markitdown-rs` & Discovery Inbox
 - [x] **PDF ↔ DOCX & Cross-Format** — dua mode: *Layout* (LibreOffice headless `soffice` & Pandoc) dan *Struktur* (AI vision → Markdown/JSON → validasi teks → Pandoc/DOCX).
 - [x] **Markdown → PDF** — orkestrasi Typst / Pandoc untuk laporan dan dokumen rapi.
-- [ ] **Discovery Inbox (Ekspansi IG/TikTok + AI):**
-  - [ ] Ekstrak caption link IG/TikTok via `yt-dlp --dump-json --skip-download` + AI extraction nama repo/skill (dengan konfirmasi user).
+- [x] **Discovery Inbox (Ekspansi IG/TikTok + AI):**
+  - [x] Ekstrak caption link IG/TikTok via `yt-dlp --dump-json --skip-download` + AI extraction nama repo/skill (dengan konfirmasi user).
 - [ ] **Document-to-Markdown (`markitdown-rs`)** — implementasi murni Rust bertahap:
   - [ ] HTML → Markdown (`htmd`)
   - [ ] Excel → Markdown (`calamine`)

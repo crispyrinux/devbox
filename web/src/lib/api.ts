@@ -12,6 +12,8 @@ import type {
   DocsCapabilities,
   EncodePayload,
   EncodeResponse,
+  ExtractMediaPayload,
+  ExtractMediaResponse,
   FfmpegAudioFormat,
   GenerateIdsPayload,
   GenerateIdsResponse,
@@ -19,6 +21,7 @@ import type {
   HashResponse,
   HashTextPayload,
   InboxListResponse,
+  InboxMediaCapabilities,
   ItemCategory,
   ItemStatus,
   JobRecord,
@@ -162,6 +165,21 @@ export function enrichInboxItem(id: string): Promise<DiscoveryItem> {
 export function deleteInboxItem(id: string): Promise<void> {
   return requestJson<void>(`/api/tools/inbox/${encodeURIComponent(id)}`, {
     method: "DELETE",
+  });
+}
+
+export function fetchInboxMediaCapabilities(): Promise<InboxMediaCapabilities> {
+  return requestJson<InboxMediaCapabilities>(
+    "/api/tools/inbox/media-capabilities"
+  );
+}
+
+export function extractInboxMedia(
+  payload: ExtractMediaPayload
+): Promise<ExtractMediaResponse> {
+  return requestJson<ExtractMediaResponse>("/api/tools/inbox/extract-media", {
+    method: "POST",
+    body: JSON.stringify(payload),
   });
 }
 

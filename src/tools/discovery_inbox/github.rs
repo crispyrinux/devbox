@@ -93,7 +93,7 @@ pub fn parse_github_url(url: &Url) -> Option<GitHubTarget> {
     })
 }
 
-fn is_valid_github_segment(segment: &str) -> bool {
+pub(crate) fn is_valid_github_segment(segment: &str) -> bool {
     !segment.is_empty()
         && segment != "."
         && segment != ".."

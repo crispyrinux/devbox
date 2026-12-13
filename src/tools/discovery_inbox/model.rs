@@ -164,6 +164,7 @@ pub struct CreateItemRequest {
 
 #[derive(Debug, Deserialize)]
 pub struct UpdateItemRequest {
+    pub url: Option<String>,
     pub title: Option<String>,
     pub category: Option<ItemCategory>,
     pub status: Option<ItemStatus>,

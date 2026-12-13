@@ -44,11 +44,46 @@ export interface CreateItemPayload {
 }
 
 export interface UpdateItemPayload {
+  url?: string;
   title?: string;
   category?: ItemCategory;
   status?: ItemStatus;
   tags?: string[];
   notes?: string;
+}
+
+export interface InboxMediaCapabilities {
+  yt_dlp_available: boolean;
+  yt_dlp_version: string | null;
+  ai_backend: AiBackendKind;
+  install_hint: string;
+}
+
+export interface ExtractMediaPayload {
+  url?: string;
+  manual_caption?: string;
+  use_ai?: boolean;
+}
+
+export interface ExtractedCandidate {
+  name: string;
+  category: ItemCategory;
+  suggested_url: string | null;
+  tags: string[];
+  source: string;
+  reason: string;
+}
+
+export interface ExtractMediaResponse {
+  platform: string;
+  source_url: string | null;
+  uploader: string | null;
+  media_title: string | null;
+  raw_caption: string;
+  candidates: ExtractedCandidate[];
+  ai_used: boolean;
+  ai_backend: string;
+  ai_warning: string | null;
 }
 
 export type HashAlgorithm = "md5" | "sha256" | "sha512" | "blake3";

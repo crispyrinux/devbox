@@ -223,13 +223,17 @@ pub async fn update_item(db: &SqlitePool, item: &DiscoveryItem) -> Result<(), Ap
 
     let res = sqlx::query(
         "UPDATE discovery_items \
-         SET title = ?, category = ?, status = ?, description = ?, language = ?, stars = ?, \
-             tags_json = ?, tags_text = ?, notes = ?, enrichment_status = ?, updated_at = ? \
+         SET url = ?, title = ?, category = ?, status = ?, source_host = ?, github_owner = ?, github_repo = ?, \
+             description = ?, language = ?, stars = ?, tags_json = ?, tags_text = ?, notes = ?, enrichment_status = ?, updated_at = ? \
          WHERE id = ?",
     )
+    .bind(&item.url)
     .bind(&item.title)
     .bind(item.category.as_str())
     .bind(item.status.as_str())
+    .bind(&item.source_host)
+    .bind(&item.github_owner)
+    .bind(&item.github_repo)
     .bind(&item.description)
     .bind(&item.language)
     .bind(item.stars)
@@ -240,7 +244,17 @@ pub async fn update_item(db: &SqlitePool, item: &DiscoveryItem) -> Result<(), Ap
     .bind(&item.updated_at)
     .bind(&item.id)
     .execute(db)
-    .await?;
+    .await;
+
+    let res = match res {
+        Ok(done) => done,
+        Err(err) if is_unique_violation(&err) => {
+            return Err(AppError::Conflict(
+                "This URL is already saved in Discovery Inbox.".to_string(),
+            ));
+        }
+        Err(err) => return Err(AppError::Database(err)),
+    };
 
     if res.rows_affected() == 0 {
         return Err(AppError::NotFound(format!(

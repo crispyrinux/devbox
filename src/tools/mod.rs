@@ -31,7 +31,7 @@ pub fn tool_catalog() -> Vec<ToolMeta> {
             name: "Discovery Inbox",
             category: "Knowledge Capture",
             status: "active",
-            summary: "Save GitHub repos, AI skills, tools, and articles locally with GitHub metadata enrichment and SQLite FTS5 search.",
+            summary: "Save GitHub repos, AI skills, IG/TikTok links, and articles with yt-dlp caption + opt-in AI extraction and FTS5 search.",
             route: Some("/inbox"),
         },
         ToolMeta {

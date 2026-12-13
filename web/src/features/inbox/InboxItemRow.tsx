@@ -2,10 +2,12 @@ import { useState, type FormEvent } from "react";
 import { StatusTag } from "../../components/StatusTag";
 import type {
   DiscoveryItem,
+  ExtractedCandidate,
   ItemCategory,
   ItemStatus,
   UpdateItemPayload,
 } from "../../lib/types";
+import { MediaExtractPanel } from "./MediaExtractPanel";
 
 interface InboxItemRowProps {
   item: DiscoveryItem;
@@ -48,16 +50,60 @@ export function InboxItemRow({
   onFilterByTag,
 }: InboxItemRowProps) {
   const [editing, setEditing] = useState(false);
+  const [extractOpen, setExtractOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const [rowError, setRowError] = useState<string | null>(null);
+  const [applyNotice, setApplyNotice] = useState<string | null>(null);
 
+  const [editUrl, setEditUrl] = useState(item.url);
   const [editTitle, setEditTitle] = useState(item.title);
   const [editCategory, setEditCategory] = useState<ItemCategory>(item.category);
   const [editTags, setEditTags] = useState(item.tags.join(", "));
   const [editNotes, setEditNotes] = useState(item.notes);
 
   const isGitHub = Boolean(item.github_owner && item.github_repo);
+  const isSocialMedia =
+    item.source_host.includes("instagram.com") ||
+    item.source_host.includes("instagr.am") ||
+    item.source_host.includes("tiktok.com");
+
+  function handleApplyExtractedCandidate(
+    candidate: ExtractedCandidate,
+    mode: "replace_url" | "keep_url",
+    _rawCaption: string,
+    sourceUrl?: string
+  ) {
+    setEditUrl(
+      mode === "replace_url" && candidate.suggested_url
+        ? candidate.suggested_url
+        : item.url
+    );
+    setEditTitle(candidate.name);
+    setEditCategory(candidate.category);
+    const mergedTags = Array.from(new Set([...item.tags, ...candidate.tags]));
+    setEditTags(mergedTags.join(", "));
+
+    const originLink = sourceUrl ?? item.url;
+    const prefix =
+      mode === "replace_url"
+        ? `From post: ${originLink}`
+        : candidate.suggested_url
+          ? `Detected target: ${candidate.suggested_url}`
+          : "";
+    const detail = [prefix, candidate.reason, item.notes]
+      .filter((s) => s.trim().length > 0)
+      .join(" | ");
+    setEditNotes(detail);
+
+    setExtractOpen(false);
+    setEditing(true);
+    setConfirmDelete(false);
+    setRowError(null);
+    setApplyNotice(
+      "Applied extracted candidate to editor below. Review fields and click Save changes to update this item."
+    );
+  }
 
   async function handleStatusChange(nextStatus: ItemStatus) {
     setBusy(true);
@@ -73,7 +119,12 @@ export function InboxItemRow({
 
   async function handleSaveEdit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const trimmedUrl = editUrl.trim();
     const trimmedTitle = editTitle.trim();
+    if (!trimmedUrl) {
+      setRowError("URL cannot be empty.");
+      return;
+    }
     if (!trimmedTitle) {
       setRowError("Title cannot be empty.");
       return;
@@ -87,12 +138,14 @@ export function InboxItemRow({
         .map((t) => t.trim())
         .filter(Boolean);
       await onUpdate(item.id, {
+        url: trimmedUrl,
         title: trimmedTitle,
         category: editCategory,
         tags: parsedTags,
         notes: editNotes.trim(),
       });
       setEditing(false);
+      setApplyNotice(null);
     } catch (err) {
       setRowError(err instanceof Error ? err.message : "Failed to save changes.");
     } finally {
@@ -246,9 +299,23 @@ export function InboxItemRow({
               type="button"
               disabled={busy}
               onClick={handleRefresh}
-              className="wb-btn-secondary"
+              className="wb-btn-secondary min-h-[44px]"
             >
               Refresh
+            </button>
+          )}
+
+          {isSocialMedia && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setExtractOpen((prev) => !prev);
+                setConfirmDelete(false);
+              }}
+              className="wb-btn-secondary min-h-[44px]"
+            >
+              {extractOpen ? "Close extractor" : "Extract caption"}
             </button>
           )}
 
@@ -256,14 +323,16 @@ export function InboxItemRow({
             type="button"
             disabled={busy}
             onClick={() => {
+              setEditUrl(item.url);
               setEditTitle(item.title);
               setEditCategory(item.category);
               setEditTags(item.tags.join(", "));
               setEditNotes(item.notes);
               setEditing((prev) => !prev);
               setConfirmDelete(false);
+              setApplyNotice(null);
             }}
-            className="wb-btn-secondary"
+            className="wb-btn-secondary min-h-[44px]"
           >
             {editing ? "Close" : "Edit"}
           </button>
@@ -303,12 +372,51 @@ export function InboxItemRow({
         </div>
       </div>
 
+      {extractOpen && (
+        <MediaExtractPanel
+          initialUrl={item.url}
+          onApplyCandidate={handleApplyExtractedCandidate}
+          onClose={() => setExtractOpen(false)}
+        />
+      )}
+
       {editing && (
         <form
           onSubmit={handleSaveEdit}
           className="mt-4 space-y-3 border-t pt-4"
           style={{ borderColor: "var(--border-subtle)" }}
         >
+          {applyNotice && (
+            <div
+              role="status"
+              className="rounded-[4px] border px-3 py-2 text-sm"
+              style={{
+                borderColor: "var(--status-ok)",
+                color: "var(--status-ok)",
+                backgroundColor: "var(--bg-surface)",
+              }}
+            >
+              {applyNotice}
+            </div>
+          )}
+
+          <div>
+            <label
+              htmlFor={`edit-url-${item.id}`}
+              className="mb-1 block text-xs font-medium"
+              style={{ color: "var(--text-secondary)" }}
+            >
+              Reference URL
+            </label>
+            <input
+              id={`edit-url-${item.id}`}
+              type="url"
+              value={editUrl}
+              onChange={(e) => setEditUrl(e.target.value)}
+              className="wb-input w-full font-mono text-sm min-h-[44px]"
+            />
+          </div>
+
           <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
             <div className="md:col-span-8">
               <label
