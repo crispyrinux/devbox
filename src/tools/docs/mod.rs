@@ -4,11 +4,14 @@ use axum::Router;
 use crate::state::AppState;
 
 pub mod handlers;
+pub mod md_to_pdf;
 pub mod pdf_to_docx;
 
 pub fn json_router() -> Router<AppState> {
     Router::new()
         .route("/capabilities", get(handlers::get_capabilities))
+        .route("/md-to-pdf/preview", post(handlers::preview_md_to_pdf))
+        .route("/md-to-pdf", post(handlers::md_to_pdf))
         .route(
             "/jobs/{job_id}/report",
             get(handlers::get_job_validation_report),

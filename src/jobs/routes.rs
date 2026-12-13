@@ -24,6 +24,11 @@ pub struct ListJobsQuery {
     pub status: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct DownloadJobQuery {
+    pub inline: Option<bool>,
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/jobs", get(list_jobs))
@@ -126,13 +131,19 @@ async fn cancel_job(
 async fn download_job_output(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(query): Query<DownloadJobQuery>,
 ) -> Result<impl IntoResponse, AppError> {
     let (path, filename, mime) = state.jobs.resolve_download(&id).await?;
     let bytes = tokio::fs::read(&path).await?;
 
     let content_type = HeaderValue::from_str(&mime)
         .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
-    let disposition_str = format!("attachment; filename=\"{filename}\"");
+    let disposition_kind = if query.inline.unwrap_or(false) && mime == "application/pdf" {
+        "inline"
+    } else {
+        "attachment"
+    };
+    let disposition_str = format!("{disposition_kind}; filename=\"{filename}\"");
     let content_disposition = HeaderValue::from_str(&disposition_str)
         .unwrap_or_else(|_| HeaderValue::from_static("attachment"));
 

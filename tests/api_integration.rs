@@ -1805,3 +1805,134 @@ async fn docs_pdf_docx_validation_and_ai_structure_pipeline_work() {
 
     mock_task.abort();
 }
+
+#[tokio::test]
+async fn docs_md_to_pdf_preview_validation_and_guardrails_work() {
+    let (app, _tmp) = setup_test_app().await;
+
+    // 1. Tool catalog lists md-to-pdf as active
+    let (tools_status, tools_body) = send_json(&app, Method::GET, "/api/tools", None).await;
+    assert_eq!(tools_status, StatusCode::OK);
+    let md_tool = tools_body
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .find(|item| item["id"] == "md-to-pdf")
+        .expect("md-to-pdf in catalog");
+    assert_eq!(md_tool["status"], "active");
+    assert_eq!(md_tool["route"], "/docs");
+
+    // 2. Preview endpoint compiles Markdown to safe Typst source without requiring typst binary
+    let (prev_status, prev_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/docs/md-to-pdf/preview",
+        Some(json!({
+            "markdown": "# Annual Review\n\nTry #include \"secret.typ\" and [bad](javascript:alert(1)).\n\n| Metric | Value |\n| --- | --- |\n| Latency | 12 ms |",
+            "title": "DevBox Benchmark Study",
+            "author": "DevBox User",
+            "template": "academic",
+            "engine": "typst"
+        })),
+    )
+    .await;
+    assert_eq!(prev_status, StatusCode::OK);
+    assert_eq!(
+        prev_body["suggested_filename"],
+        "DevBox_Benchmark_Study.pdf"
+    );
+    let typst_src = prev_body["typst_source"].as_str().expect("typst_source");
+    assert!(typst_src.contains("= Annual Review"));
+    assert!(typst_src.contains("#table("));
+    assert!(typst_src.contains("\\#include"));
+    assert!(!typst_src.contains("javascript:"));
+
+    // 3. Reject empty markdown & invalid template allowlist
+    let (empty_prev_status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/docs/md-to-pdf/preview",
+        Some(json!({
+            "markdown": "   \n ",
+            "template": "clean-report",
+            "engine": "typst"
+        })),
+    )
+    .await;
+    assert_eq!(empty_prev_status, StatusCode::BAD_REQUEST);
+
+    let (empty_job_status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/docs/md-to-pdf",
+        Some(json!({
+            "markdown": "",
+            "template": "clean-report",
+            "engine": "typst"
+        })),
+    )
+    .await;
+    assert_eq!(empty_job_status, StatusCode::BAD_REQUEST);
+
+    let bad_tpl_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/docs/md-to-pdf")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "markdown": "# Valid",
+                        "template": "../../etc/passwd",
+                        "engine": "typst"
+                    })
+                    .to_string(),
+                ))
+                .expect("bad tpl req"),
+        )
+        .await
+        .expect("bad tpl resp");
+    assert_eq!(bad_tpl_resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // 4. Engine capability guardrail (502 when missing, 200 JobRecord if installed)
+    let (cap_status, caps) =
+        send_json(&app, Method::GET, "/api/tools/docs/capabilities", None).await;
+    assert_eq!(cap_status, StatusCode::OK);
+
+    let (typ_status, typ_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/docs/md-to-pdf",
+        Some(json!({
+            "markdown": "# Quick Note\n\nCompile me.",
+            "template": "minimal-cv",
+            "engine": "typst"
+        })),
+    )
+    .await;
+    if caps["typst_available"].as_bool().unwrap_or(false) {
+        assert_eq!(typ_status, StatusCode::OK);
+        assert_eq!(typ_body["kind"], "md_to_pdf");
+    } else {
+        assert_eq!(typ_status, StatusCode::BAD_GATEWAY);
+    }
+
+    let (pan_status, pan_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/docs/md-to-pdf",
+        Some(json!({
+            "markdown": "# Quick Note\n\nCompile via pandoc.",
+            "template": "clean-report",
+            "engine": "pandoc"
+        })),
+    )
+    .await;
+    if caps["pandoc_available"].as_bool().unwrap_or(false) {
+        assert_eq!(pan_status, StatusCode::OK);
+        assert_eq!(pan_body["kind"], "md_to_pdf");
+    } else {
+        assert_eq!(pan_status, StatusCode::BAD_GATEWAY);
+    }
+}

@@ -12,6 +12,10 @@ use crate::jobs::model::JobRecord;
 use crate::state::AppState;
 use crate::upload::validate_magic_bytes;
 
+use super::md_to_pdf::{
+    render_typst_document, run_md_to_pdf_job, suggested_pdf_filename, validate_md_to_pdf_request,
+    MdPdfEngine, MdToPdfPreviewResponse, MdToPdfRequest,
+};
 use super::pdf_to_docx::{
     probe_docs_capabilities, run_ai_structure_pdf_job, run_libreoffice_convert_job,
     validate_docx_zip_bytes, AiStructureOutput, DocsCapabilities, PdfConvertMode,
@@ -242,6 +246,67 @@ pub async fn docx_to_pdf(
         .jobs
         .submit("docx_to_pdf", &title, summary, move |ctx| {
             run_libreoffice_convert_job(ctx, orig_name, "docx", "pdf", "application/pdf", bytes)
+        })
+        .await?;
+
+    Ok(Json(record))
+}
+
+pub async fn preview_md_to_pdf(
+    Json(req): Json<MdToPdfRequest>,
+) -> Result<Json<MdToPdfPreviewResponse>, AppError> {
+    validate_md_to_pdf_request(&req)?;
+    let typst_source = render_typst_document(&req);
+    let suggested_filename = suggested_pdf_filename(req.title.as_deref(), req.template);
+    Ok(Json(MdToPdfPreviewResponse {
+        typst_source,
+        template: req.template,
+        engine: req.engine,
+        suggested_filename,
+        byte_length: req.markdown.len(),
+    }))
+}
+
+pub async fn md_to_pdf(
+    State(state): State<AppState>,
+    Json(req): Json<MdToPdfRequest>,
+) -> Result<Json<JobRecord>, AppError> {
+    validate_md_to_pdf_request(&req)?;
+
+    let caps = probe_docs_capabilities(&state.db).await;
+    match req.engine {
+        MdPdfEngine::Typst if !caps.typst_available => {
+            return Err(AppError::External(format!(
+                "Typst is not installed on PATH. Install with: {DOCS_INSTALL_HINT}"
+            )));
+        }
+        MdPdfEngine::Pandoc if !caps.pandoc_available => {
+            return Err(AppError::External(format!(
+                "Pandoc is not installed on PATH. Install with: {DOCS_INSTALL_HINT}"
+            )));
+        }
+        _ => {}
+    }
+
+    let suggested = suggested_pdf_filename(req.title.as_deref(), req.template);
+    let title = format!(
+        "Markdown -> PDF ({}, {}): {}",
+        req.template.label(),
+        req.engine.as_str(),
+        suggested
+    );
+    let summary = serde_json::json!({
+        "template": req.template,
+        "engine": req.engine,
+        "filename": suggested,
+        "bytes": req.markdown.len(),
+    });
+    let typst_available = caps.typst_available;
+
+    let record = state
+        .jobs
+        .submit("md_to_pdf", &title, summary, move |ctx| {
+            run_md_to_pdf_job(ctx, req, typst_available)
         })
         .await?;
 

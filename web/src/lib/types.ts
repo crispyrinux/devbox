@@ -543,3 +543,22 @@ export interface StructureValidationReport {
   model: string;
   pages: PageValidationItem[];
 }
+
+export type MdPdfTemplate = "clean-report" | "academic" | "minimal-cv";
+export type MdPdfEngine = "typst" | "pandoc";
+
+export interface MdToPdfPayload {
+  markdown: string;
+  title?: string;
+  author?: string;
+  template: MdPdfTemplate;
+  engine: MdPdfEngine;
+}
+
+export interface MdToPdfPreviewResponse {
+  typst_source: string;
+  template: MdPdfTemplate;
+  engine: MdPdfEngine;
+  suggested_filename: string;
+  byte_length: number;
+}

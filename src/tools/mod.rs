@@ -107,6 +107,14 @@ pub fn tool_catalog() -> Vec<ToolMeta> {
             route: Some("/docs"),
         },
         ToolMeta {
+            id: "md-to-pdf",
+            name: "Markdown to PDF (Typst / Pandoc)",
+            category: "Documents & Files",
+            status: "active",
+            summary: "Compile Markdown into styled PDF reports, academic papers, or minimal CVs via Typst or Pandoc.",
+            route: Some("/docs"),
+        },
+        ToolMeta {
             id: "markitdown-rs",
             name: "Document to Markdown (markitdown-rs)",
             category: "Documents & Files",

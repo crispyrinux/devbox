@@ -26,6 +26,8 @@ import type {
   JwtInspectResponse,
   KillProcessResponse,
   LanDropStatus,
+  MdToPdfPayload,
+  MdToPdfPreviewResponse,
   MediaCapabilities,
   OutputImageFormat,
   PasswordHashPayload,
@@ -625,4 +627,23 @@ export function fetchDocValidationReport(
   return requestJson<StructureValidationReport>(
     `/api/tools/docs/jobs/${jobId}/report`
   );
+}
+
+export function previewMdToPdf(
+  payload: MdToPdfPayload
+): Promise<MdToPdfPreviewResponse> {
+  return requestJson<MdToPdfPreviewResponse>(
+    "/api/tools/docs/md-to-pdf/preview",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function enqueueMdToPdf(payload: MdToPdfPayload): Promise<JobRecord> {
+  return requestJson<JobRecord>("/api/tools/docs/md-to-pdf", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
 }
