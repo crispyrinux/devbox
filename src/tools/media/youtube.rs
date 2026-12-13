@@ -66,6 +66,7 @@ pub struct MediaCapabilities {
     pub yt_dlp_version: Option<String>,
     pub ffmpeg_available: bool,
     pub ffmpeg_version: Option<String>,
+    pub ffprobe_available: bool,
     pub install_hint: &'static str,
 }
 
@@ -291,9 +292,10 @@ pub fn sanitize_download_filename(title: &str, ext: &str) -> String {
 }
 
 pub async fn probe_media_capabilities() -> MediaCapabilities {
-    let (yt_ver, ff_ver) = tokio::join!(
+    let (yt_ver, ff_ver, fp_ver) = tokio::join!(
         probe_binary("yt-dlp", &["--version"]),
         probe_binary("ffmpeg", &["-version"]),
+        probe_binary("ffprobe", &["-version"]),
     );
 
     MediaCapabilities {
@@ -301,6 +303,7 @@ pub async fn probe_media_capabilities() -> MediaCapabilities {
         yt_dlp_version: yt_ver,
         ffmpeg_available: ff_ver.is_some(),
         ffmpeg_version: ff_ver,
+        ffprobe_available: fp_ver.is_some(),
         install_hint: INSTALL_HINT,
     }
 }

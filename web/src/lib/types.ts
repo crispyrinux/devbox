@@ -474,6 +474,7 @@ export interface MediaCapabilities {
   yt_dlp_version: string | null;
   ffmpeg_available: boolean;
   ffmpeg_version: string | null;
+  ffprobe_available: boolean;
   install_hint: string;
 }
 
@@ -501,3 +502,12 @@ export interface YoutubeDownloadPayload {
   mode: YoutubeDownloadMode;
   title_hint?: string;
 }
+
+export type FfmpegAudioFormat = "mp3" | "wav" | "m4a";
+
+export type FfmpegOperation =
+  | "trim"
+  | "extract-audio"
+  | "compress"
+  | "to-gif"
+  | "sequence-to-mp4";

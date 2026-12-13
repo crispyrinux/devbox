@@ -1403,3 +1403,126 @@ async fn media_youtube_capabilities_and_validation_work() {
         }
     }
 }
+
+#[tokio::test]
+async fn media_ffmpeg_validation_and_guardrails_work() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+    use zip::ZipWriter;
+
+    let (app, _tmp) = setup_test_app().await;
+    let (_, caps) = send_json(&app, Method::GET, "/api/tools/media/capabilities", None).await;
+    let ffmpeg_installed = caps["ffmpeg_available"].as_bool().unwrap_or(false);
+
+    // 1. Reject spoofed text upload on /trim via magic-byte check
+    let b_spoof = "----DevBoxFfmpegSpoof";
+    let spoof_body = build_multipart_images_body(
+        b_spoof,
+        &[("start", "0"), ("end", "5")],
+        &[("fake.mp4", b"plain text masquerading as mp4")],
+    );
+    let spoof_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/media/trim")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b_spoof}"),
+                )
+                .body(Body::from(spoof_body))
+                .expect("spoof trim req"),
+        )
+        .await
+        .expect("spoof trim resp");
+    assert_eq!(spoof_resp.status(), StatusCode::BAD_REQUEST);
+
+    // 2. Reject invalid ZIP upload on /sequence-to-mp4
+    let b_nonzip = "----DevBoxFfmpegNonZip";
+    let nonzip_body = build_multipart_images_body(
+        b_nonzip,
+        &[("fps", "24"), ("crf", "18")],
+        &[("frames.zip", b"not a zip archive")],
+    );
+    let nonzip_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/media/sequence-to-mp4")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b_nonzip}"),
+                )
+                .body(Body::from(nonzip_body))
+                .expect("nonzip req"),
+        )
+        .await
+        .expect("nonzip resp");
+    assert_eq!(nonzip_resp.status(), StatusCode::BAD_REQUEST);
+
+    // 3. Reject impossible compression target or bad magic bytes
+    let b_bad_target = "----DevBoxFfmpegTarget";
+    let bad_target_body = build_multipart_images_body(
+        b_bad_target,
+        &[("target_mb", "0")],
+        &[("clip.mp4", b"not a valid video")],
+    );
+    let bad_target_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/media/compress")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b_bad_target}"),
+                )
+                .body(Body::from(bad_target_body))
+                .expect("bad target req"),
+        )
+        .await
+        .expect("bad target resp");
+    assert_eq!(bad_target_resp.status(), StatusCode::BAD_REQUEST);
+
+    // 4. Valid 2-frame PNG ZIP hits missing-binary 502 guard when ffmpeg is absent
+    let mut cursor = std::io::Cursor::new(Vec::new());
+    {
+        let mut zw = ZipWriter::new(&mut cursor);
+        let opts = SimpleFileOptions::default();
+        let png_bytes = build_test_png(32, 32);
+        zw.start_file("frame_001.png", opts).expect("f1");
+        zw.write_all(&png_bytes).expect("w1");
+        zw.start_file("frame_002.png", opts).expect("f2");
+        zw.write_all(&png_bytes).expect("w2");
+        zw.finish().expect("finish");
+    }
+    let b_seq = "----DevBoxFfmpegSeq";
+    let seq_body = build_multipart_images_body(
+        b_seq,
+        &[("fps", "24"), ("crf", "18")],
+        &[("frames.zip", &cursor.into_inner())],
+    );
+    let seq_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/media/sequence-to-mp4")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b_seq}"),
+                )
+                .body(Body::from(seq_body))
+                .expect("seq req"),
+        )
+        .await
+        .expect("seq resp");
+
+    if !ffmpeg_installed {
+        assert_eq!(seq_resp.status(), StatusCode::BAD_GATEWAY);
+    } else {
+        assert_eq!(seq_resp.status(), StatusCode::OK);
+    }
+}

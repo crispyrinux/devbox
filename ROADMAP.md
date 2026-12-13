@@ -25,7 +25,7 @@ Pengembangan dilakukan bertahap: satu fitur kecil per iterasi, disertai `cargo t
   - [x] Backend API kompatibel OpenAI (Gemini API, OpenRouter, Ollama lokal).
   - [x] Backend `agy` CLI headless via `tokio::process::Command`.
 - [x] **YouTube Downloader (MP4 & MP3)** — bungkus `yt-dlp` + `ffmpeg` via `tokio::process::Command` dengan validasi ketat (tanpa shell interpolation).
-- [ ] **Media & Creative Utilities** — ekstrak audio, kompres video ke target ukuran (two-pass), potong video, video-to-GIF, image sequence → MP4 via `ffmpeg`.
+- [x] **Media & Creative Utilities** — ekstrak audio, kompres video ke target ukuran (two-pass), potong video, video-to-GIF, image sequence → MP4 via `ffmpeg`.
 
 ## Fase 4 — Konversi Dokumen, `markitdown-rs` & Discovery Inbox
 - [ ] **PDF ↔ DOCX & Cross-Format** — dua mode: *Layout* (LibreOffice headless `soffice` & Pandoc) dan *Struktur* (AI vision → Markdown/JSON → validasi teks → Pandoc/DOCX).

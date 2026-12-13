@@ -10,6 +10,7 @@ import type {
   DiscoveryItem,
   EncodePayload,
   EncodeResponse,
+  FfmpegAudioFormat,
   GenerateIdsPayload,
   GenerateIdsResponse,
   HashAlgorithm,
@@ -524,4 +525,71 @@ export function enqueueYoutubeDownload(
     method: "POST",
     body: JSON.stringify(payload),
   });
+}
+
+async function postMediaMultipart(
+  path: string,
+  form: FormData
+): Promise<JobRecord> {
+  const response = await fetch(path, {
+    method: "POST",
+    body: form,
+  });
+  return parseResponse<JobRecord>(response);
+}
+
+export function enqueueFfmpegTrim(
+  file: File,
+  params: { start: string; end: string; precise: boolean }
+): Promise<JobRecord> {
+  const form = new FormData();
+  form.append("start", params.start);
+  form.append("end", params.end);
+  form.append("precise", params.precise ? "true" : "false");
+  form.append("file", file);
+  return postMediaMultipart("/api/tools/media/trim", form);
+}
+
+export function enqueueFfmpegExtractAudio(
+  file: File,
+  format: FfmpegAudioFormat
+): Promise<JobRecord> {
+  const form = new FormData();
+  form.append("format", format);
+  form.append("file", file);
+  return postMediaMultipart("/api/tools/media/extract-audio", form);
+}
+
+export function enqueueFfmpegToGif(
+  file: File,
+  params: { start: string; duration: number; fps: number; width: number }
+): Promise<JobRecord> {
+  const form = new FormData();
+  form.append("start", params.start);
+  form.append("duration", String(params.duration));
+  form.append("fps", String(params.fps));
+  form.append("width", String(params.width));
+  form.append("file", file);
+  return postMediaMultipart("/api/tools/media/to-gif", form);
+}
+
+export function enqueueFfmpegCompress(
+  file: File,
+  targetMb: number
+): Promise<JobRecord> {
+  const form = new FormData();
+  form.append("target_mb", String(targetMb));
+  form.append("file", file);
+  return postMediaMultipart("/api/tools/media/compress", form);
+}
+
+export function enqueueFfmpegSequenceToMp4(
+  zipFile: File,
+  params: { fps: number; crf: number }
+): Promise<JobRecord> {
+  const form = new FormData();
+  form.append("fps", String(params.fps));
+  form.append("crf", String(params.crf));
+  form.append("file", zipFile);
+  return postMediaMultipart("/api/tools/media/sequence-to-mp4", form);
 }

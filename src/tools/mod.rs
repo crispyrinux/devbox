@@ -142,6 +142,7 @@ pub fn upload_router() -> Router<AppState> {
         .nest("/tools/crypto", crypto_encode::upload_router())
         .nest("/tools/qr", qr::upload_router())
         .nest("/tools/images", images::upload_router())
+        .nest("/tools/media", media::upload_router())
         .nest("/tools/network", network::upload_router())
 }
 
