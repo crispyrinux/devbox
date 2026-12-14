@@ -15,6 +15,8 @@ use crate::ai::{self, AiMessage, AiProvider, AiRequest, AiRole};
 use crate::error::AppError;
 use crate::jobs::model::JobOutput;
 use crate::jobs::runner::JobContext;
+use crate::system::cli_paths::resolve_cli;
+use crate::system::probe::probe_resolved_version;
 
 pub const DOCS_INSTALL_HINT: &str =
     "winget install TheDocumentFoundation.LibreOffice JohnMacFarlane.Pandoc Typst.Typst";
@@ -32,6 +34,8 @@ pub struct DocsCapabilities {
     pub pandoc_version: Option<String>,
     pub typst_available: bool,
     pub typst_version: Option<String>,
+    pub markitdown_python_available: bool,
+    pub markitdown_python_version: Option<String>,
     pub ai_backend: String,
     pub install_hint: &'static str,
 }
@@ -238,12 +242,20 @@ fn normalized_token_set(raw: &str) -> HashSet<String> {
 }
 
 pub async fn probe_docs_capabilities(db: &SqlitePool) -> DocsCapabilities {
-    let ((so_ver, pa_ver, ty_ver), ai_res) = tokio::join!(
+    let (so_cmd, pa_cmd, ty_cmd, md_cmd) = tokio::join!(
+        resolve_cli(db, "soffice"),
+        resolve_cli(db, "pandoc"),
+        resolve_cli(db, "typst"),
+        resolve_cli(db, "markitdown"),
+    );
+
+    let ((so_ver, pa_ver, ty_ver, md_ver), ai_res) = tokio::join!(
         async {
             tokio::join!(
-                probe_binary("soffice", &["--version"]),
-                probe_binary("pandoc", &["--version"]),
-                probe_binary("typst", &["--version"]),
+                probe_resolved_version(&so_cmd, &["--version"]),
+                probe_resolved_version(&pa_cmd, &["--version"]),
+                probe_resolved_version(&ty_cmd, &["--version"]),
+                probe_resolved_version(&md_cmd, &["--version"]),
             )
         },
         ai::repo::get_settings(db)
@@ -260,32 +272,11 @@ pub async fn probe_docs_capabilities(db: &SqlitePool) -> DocsCapabilities {
         pandoc_version: pa_ver,
         typst_available: ty_ver.is_some(),
         typst_version: ty_ver,
+        markitdown_python_available: md_ver.is_some(),
+        markitdown_python_version: md_ver,
         ai_backend,
         install_hint: DOCS_INSTALL_HINT,
     }
-}
-
-async fn probe_binary(bin: &str, args: &[&str]) -> Option<String> {
-    let fut = Command::new(bin)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output();
-
-    let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(3), fut).await else {
-        return None;
-    };
-    if !output.status.success() {
-        return None;
-    }
-
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .next()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
 }
 
 pub async fn run_libreoffice_convert_job(

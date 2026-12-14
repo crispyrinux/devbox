@@ -265,7 +265,7 @@ pub async fn extract_media_caption(
                 AppError::Validation("Instagram or TikTok URL is required.".to_string())
             })?;
             let (plat, parsed_url) = validate_social_media_url(url_str)?;
-            let fetched = fetch_social_caption(plat, &parsed_url).await?;
+            let fetched = fetch_social_caption(&state.db, plat, &parsed_url).await?;
             (
                 fetched.platform.as_str().to_string(),
                 Some(fetched.source_url),

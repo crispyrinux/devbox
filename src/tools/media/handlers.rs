@@ -6,6 +6,7 @@ use axum::Json;
 use crate::error::AppError;
 use crate::jobs::model::JobRecord;
 use crate::state::AppState;
+use crate::system::cli_paths::resolve_cli;
 use crate::upload::validate_magic_bytes;
 
 use super::ffmpeg::{
@@ -18,14 +19,15 @@ use super::youtube::{
     MediaCapabilities, YoutubeDownloadRequest, YoutubeInfoRequest, YoutubeVideoInfo,
 };
 
-pub async fn get_capabilities() -> Json<MediaCapabilities> {
-    Json(probe_media_capabilities().await)
+pub async fn get_capabilities(State(state): State<AppState>) -> Json<MediaCapabilities> {
+    Json(probe_media_capabilities(&state.db).await)
 }
 
 pub async fn youtube_info(
+    State(state): State<AppState>,
     Json(payload): Json<YoutubeInfoRequest>,
 ) -> Result<Json<YoutubeVideoInfo>, AppError> {
-    let info = fetch_youtube_info(&payload.url).await?;
+    let info = fetch_youtube_info(&state.db, &payload.url).await?;
     Ok(Json(info))
 }
 
@@ -34,7 +36,8 @@ pub async fn youtube_download(
     Json(payload): Json<YoutubeDownloadRequest>,
 ) -> Result<Json<JobRecord>, AppError> {
     let clean_url = validate_youtube_url(&payload.url)?;
-    let caps = probe_media_capabilities().await;
+    let caps = probe_media_capabilities(&state.db).await;
+    let yt_cmd = resolve_cli(&state.db, "yt-dlp").await;
 
     if !caps.yt_dlp_available {
         return Err(AppError::External(format!(
@@ -74,7 +77,7 @@ pub async fn youtube_download(
     let record = state
         .jobs
         .submit("youtube_download", &job_title, summary, move |ctx| {
-            run_youtube_download_job(ctx, url_for_job, mode, title_for_job)
+            run_youtube_download_job(ctx, yt_cmd, url_for_job, mode, title_for_job)
         })
         .await?;
 
@@ -144,8 +147,8 @@ async fn parse_media_multipart(
     })
 }
 
-async fn ensure_ffmpeg(require_ffprobe: bool) -> Result<(), AppError> {
-    let caps = probe_media_capabilities().await;
+async fn ensure_ffmpeg(db: &sqlx::SqlitePool, require_ffprobe: bool) -> Result<(), AppError> {
+    let caps = probe_media_capabilities(db).await;
     if !caps.ffmpeg_available {
         return Err(AppError::External(format!(
             "ffmpeg is not installed on PATH. Install with: {}",
@@ -187,7 +190,7 @@ pub async fn ffmpeg_trim(
         .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes"))
         .unwrap_or(false);
 
-    ensure_ffmpeg(false).await?;
+    ensure_ffmpeg(&state.db, false).await?;
 
     let title = format!("FFmpeg Trim: {}", upload.filename);
     let summary = serde_json::json!({
@@ -223,7 +226,7 @@ pub async fn ffmpeg_extract_audio(
             .unwrap_or("mp3"),
     )?;
 
-    ensure_ffmpeg(false).await?;
+    ensure_ffmpeg(&state.db, false).await?;
 
     let title = format!(
         "FFmpeg Extract Audio ({}): {}",
@@ -283,7 +286,7 @@ pub async fn ffmpeg_to_gif(
         1280,
     )?;
 
-    ensure_ffmpeg(false).await?;
+    ensure_ffmpeg(&state.db, false).await?;
 
     let title = format!("FFmpeg Video to GIF: {}", upload.filename);
     let summary = serde_json::json!({
@@ -329,7 +332,7 @@ pub async fn ffmpeg_compress(
         2048.0,
     )?;
 
-    ensure_ffmpeg(true).await?;
+    ensure_ffmpeg(&state.db, true).await?;
 
     let title = format!("FFmpeg Two-Pass ({target_mb:.1} MB): {}", upload.filename);
     let summary = serde_json::json!({
@@ -370,7 +373,7 @@ pub async fn ffmpeg_sequence_to_mp4(
         51,
     )?;
 
-    ensure_ffmpeg(false).await?;
+    ensure_ffmpeg(&state.db, false).await?;
 
     let title = format!("FFmpeg PNG Sequence ({fps} fps): {}", upload.filename);
     let summary = serde_json::json!({

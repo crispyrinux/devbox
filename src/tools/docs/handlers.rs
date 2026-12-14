@@ -19,11 +19,13 @@ use crate::ai::{
 use crate::error::AppError;
 use crate::jobs::model::JobRecord;
 use crate::state::AppState;
+use crate::system::cli_paths::resolve_cli;
+use crate::system::probe::probe_resolved_version;
 use crate::upload::validate_magic_bytes;
 
 use super::markitdown::{
-    resolve_markitdown_download, save_markitdown_outputs, truncate_preview,
-    MarkitdownBatchResponse, MarkitdownItemResponse, MAX_AI_REFINE_PDFS,
+    convert_batch_via_python_cli, resolve_markitdown_download, save_markitdown_outputs,
+    truncate_preview, MarkitdownBatchResponse, MarkitdownItemResponse, MAX_AI_REFINE_PDFS,
     MAX_MARKITDOWN_DIRECT_FILES, MAX_MARKITDOWN_UPLOAD_BYTES, MAX_MARKITDOWN_ZIP_FILES,
 };
 use super::md_to_pdf::{
@@ -334,6 +336,7 @@ pub async fn convert_markitdown_batch(
     let mut raw_files: Vec<BatchInput> = Vec::new();
     let mut total_bytes = 0usize;
     let mut use_ai_pdf_cleanup = false;
+    let mut engine = "rust".to_string();
 
     while let Some(field) = multipart
         .next_field()
@@ -369,44 +372,71 @@ pub async fn convert_markitdown_batch(
             let val = field.text().await.unwrap_or_default();
             let lower = val.trim().to_ascii_lowercase();
             use_ai_pdf_cleanup = lower == "true" || lower == "1" || lower == "yes";
+        } else if name == "engine" {
+            let val = field.text().await.unwrap_or_default();
+            let lower = val.trim().to_ascii_lowercase();
+            if lower == "python" || lower == "rust" {
+                engine = lower;
+            } else if !lower.is_empty() {
+                return Err(AppError::Validation(format!(
+                    "unsupported markitdown engine '{lower}'; expected 'rust' or 'python'"
+                )));
+            }
         }
     }
 
     if raw_files.is_empty() {
         return Err(AppError::Validation(
-            "upload at least one HTML, Excel, DOCX, PDF, CSV, text, or ZIP document".to_string(),
+            "upload at least one HTML, Excel, DOCX, PDF, PPTX, CSV, text, or ZIP document"
+                .to_string(),
         ));
     }
 
-    let summary =
-        tokio::task::spawn_blocking(move || -> Result<markitdown_rs::BatchSummary, AppError> {
-            let mut expanded: Vec<BatchInput> = Vec::new();
-            for item in raw_files {
-                if is_plain_zip_bundle(&item.filename, &item.bytes) {
-                    let remaining_slots = MAX_MARKITDOWN_ZIP_FILES.saturating_sub(expanded.len());
-                    if remaining_slots == 0 {
-                        return Err(AppError::Validation(format!(
-                            "batch exceeds maximum of {MAX_MARKITDOWN_ZIP_FILES} extracted files"
-                        )));
-                    }
-                    let inner = extract_zip_batch_inputs(
-                        &item.bytes,
-                        remaining_slots,
-                        MAX_MARKITDOWN_UPLOAD_BYTES,
-                    )
-                    .map_err(|err| AppError::Validation(err.to_string()))?;
-                    expanded.extend(inner);
-                } else {
-                    expanded.push(item);
+    let expanded = tokio::task::spawn_blocking(move || -> Result<Vec<BatchInput>, AppError> {
+        let mut out: Vec<BatchInput> = Vec::new();
+        for item in raw_files {
+            if is_plain_zip_bundle(&item.filename, &item.bytes) {
+                let remaining_slots = MAX_MARKITDOWN_ZIP_FILES.saturating_sub(out.len());
+                if remaining_slots == 0 {
+                    return Err(AppError::Validation(format!(
+                        "batch exceeds maximum of {MAX_MARKITDOWN_ZIP_FILES} extracted files"
+                    )));
                 }
+                let inner = extract_zip_batch_inputs(
+                    &item.bytes,
+                    remaining_slots,
+                    MAX_MARKITDOWN_UPLOAD_BYTES,
+                )
+                .map_err(|err| AppError::Validation(err.to_string()))?;
+                out.extend(inner);
+            } else {
+                out.push(item);
             }
-            Ok(convert_batch_parallel(
-                &expanded,
-                &ConvertOptions::default(),
-            ))
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("markitdown unpack panicked: {err}")))??;
+
+    let summary = if engine == "python" {
+        let py_cmd = resolve_cli(&state.db, "markitdown").await;
+        if probe_resolved_version(&py_cmd, &["--version"])
+            .await
+            .is_none()
+        {
+            return Err(AppError::External(
+                "Python markitdown CLI is not detected. Configure your local clone path (e.g. C:\\Kuliah\\Github\\markitdown) in System & Tools."
+                    .to_string(),
+            ));
+        }
+        convert_batch_via_python_cli(&py_cmd, &state.temp, &expanded).await?
+    } else {
+        tokio::task::spawn_blocking(move || {
+            convert_batch_parallel(&expanded, &ConvertOptions::default())
         })
         .await
-        .map_err(|err| AppError::Internal(format!("markitdown worker panicked: {err}")))??;
+        .map_err(|err| AppError::Internal(format!("markitdown worker panicked: {err}")))?
+    };
 
     let mut outcomes = summary.items;
     let mut ai_warning: Option<String> = None;

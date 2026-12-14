@@ -1,7 +1,11 @@
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { StatusTag } from "../../components/StatusTag";
-import { convertMarkitdownFiles } from "../../lib/api";
-import type { MarkitdownBatchResponse } from "../../lib/types";
+import { convertMarkitdownFiles, fetchDocsCapabilities } from "../../lib/api";
+import type {
+  DocsCapabilities,
+  MarkitdownBatchResponse,
+  MarkitdownEngine,
+} from "../../lib/types";
 
 const DEMO_HTML_CONTENT = `<!doctype html>
 <html>
@@ -28,12 +32,28 @@ export function MarkitdownPanel() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+  const [engine, setEngine] = useState<MarkitdownEngine>("rust");
+  const [caps, setCaps] = useState<DocsCapabilities | null>(null);
   const [useAiPdfCleanup, setUseAiPdfCleanup] = useState<boolean>(false);
   const [converting, setConverting] = useState<boolean>(false);
   const [result, setResult] = useState<MarkitdownBatchResponse | null>(null);
   const [selectedIdx, setSelectedIdx] = useState<number>(0);
   const [copiedMd, setCopiedMd] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetchDocsCapabilities()
+      .then((res) => {
+        if (active) setCaps(res);
+      })
+      .catch(() => {
+        // Non-fatal capability probe
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   function handleLoadDemoHtml() {
     const demoFile = new File([DEMO_HTML_CONTENT], "devbox-demo.html", {
@@ -64,7 +84,7 @@ export function MarkitdownPanel() {
 
     setConverting(true);
     try {
-      const next = await convertMarkitdownFiles(selectedFiles, useAiPdfCleanup);
+      const next = await convertMarkitdownFiles(selectedFiles, useAiPdfCleanup, engine);
       setResult(next);
       setSelectedIdx(0);
     } catch (err) {
@@ -95,16 +115,68 @@ export function MarkitdownPanel() {
       <section className="wb-panel p-4 sm:p-5 space-y-2.5">
         <div className="flex flex-wrap items-center gap-2">
           <StatusTag tone="ok" label="PURE RUST + RAYON" />
+          <StatusTag
+            tone={caps?.markitdown_python_available ? "ok" : "neutral"}
+            label={
+              caps?.markitdown_python_available
+                ? `PYTHON CLI: ${caps.markitdown_python_version ?? "READY"}`
+                : "PYTHON CLI: NOT CONFIGURED"
+            }
+          />
           <StatusTag tone="neutral" label="HTML" />
           <StatusTag tone="neutral" label="XLSX / XLS" />
           <StatusTag tone="neutral" label="DOCX" />
+          <StatusTag tone="neutral" label="PPTX" />
           <StatusTag tone="neutral" label="PDF" />
           <StatusTag tone="neutral" label="CSV" />
           <StatusTag tone="neutral" label="ZIP BATCH" />
         </div>
         <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-          Runs natively inside DevBox without external CLIs or Python. Upload individual documents or a .zip folder (up to 200 files, 50 MiB max).
+          Use Pure Rust (markitdown-rs) for fast in-process parallel batches, or switch to your local Python markitdown CLI (configured in System &amp; Tools) for extra formats such as PPTX.
         </p>
+
+        <div className="flex flex-wrap gap-2 pt-1">
+          <button
+            type="button"
+            onClick={() => setEngine("rust")}
+            className="min-h-[44px] rounded-[4px] border px-3 py-2 text-xs font-mono cursor-pointer"
+            style={
+              engine === "rust"
+                ? {
+                    backgroundColor: "var(--accent-primary)",
+                    borderColor: "var(--accent-primary)",
+                    color: "var(--accent-ink)",
+                  }
+                : {
+                    backgroundColor: "var(--bg-elevated)",
+                    borderColor: "var(--border-default)",
+                    color: "var(--text-primary)",
+                  }
+            }
+          >
+            Engine: Pure Rust (markitdown-rs)
+          </button>
+          <button
+            type="button"
+            onClick={() => setEngine("python")}
+            className="min-h-[44px] rounded-[4px] border px-3 py-2 text-xs font-mono cursor-pointer"
+            style={
+              engine === "python"
+                ? {
+                    backgroundColor: "var(--accent-primary)",
+                    borderColor: "var(--accent-primary)",
+                    color: "var(--accent-ink)",
+                  }
+                : {
+                    backgroundColor: "var(--bg-elevated)",
+                    borderColor: "var(--border-default)",
+                    color: "var(--text-primary)",
+                  }
+            }
+          >
+            Engine: Python CLI (markitdown)
+          </button>
+        </div>
       </section>
 
       <form onSubmit={handleSubmit} className="wb-panel p-4 sm:p-5 space-y-4" noValidate>
@@ -140,7 +212,7 @@ export function MarkitdownPanel() {
             id="markitdown-files"
             type="file"
             multiple
-            accept=".html,.htm,.xlsx,.xls,.docx,.pdf,.csv,.txt,.md,.zip"
+            accept=".html,.htm,.xlsx,.xls,.docx,.pptx,.pdf,.csv,.txt,.md,.zip"
             onChange={(e) => {
               const list = e.target.files ? Array.from(e.target.files) : [];
               setSelectedFiles(list);

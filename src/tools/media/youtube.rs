@@ -3,6 +3,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use sqlx::SqlitePool;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 use url::Url;
@@ -10,6 +11,8 @@ use url::Url;
 use crate::error::AppError;
 use crate::jobs::model::JobOutput;
 use crate::jobs::runner::JobContext;
+use crate::system::cli_paths::{resolve_cli, ResolvedCommand};
+use crate::system::probe::probe_resolved_version;
 
 const INSTALL_HINT: &str = "winget install yt-dlp.yt-dlp Gyan.FFmpeg";
 const ALLOWED_YOUTUBE_HOSTS: &[&str] = &[
@@ -291,10 +294,11 @@ pub fn sanitize_download_filename(title: &str, ext: &str) -> String {
     format!("{stem}.{ext}")
 }
 
-pub async fn probe_media_capabilities() -> MediaCapabilities {
+pub async fn probe_media_capabilities(db: &SqlitePool) -> MediaCapabilities {
+    let (yt_cmd, ff_cmd) = tokio::join!(resolve_cli(db, "yt-dlp"), resolve_cli(db, "ffmpeg"));
     let (yt_ver, ff_ver, fp_ver) = tokio::join!(
-        probe_binary("yt-dlp", &["--version"]),
-        probe_binary("ffmpeg", &["-version"]),
+        probe_resolved_version(&yt_cmd, &["--version"]),
+        probe_resolved_version(&ff_cmd, &["-version"]),
         probe_binary("ffprobe", &["-version"]),
     );
 
@@ -331,17 +335,21 @@ async fn probe_binary(bin: &str, args: &[&str]) -> Option<String> {
     first_line
 }
 
-pub async fn fetch_youtube_info(url: &str) -> Result<YoutubeVideoInfo, AppError> {
+pub async fn fetch_youtube_info(db: &SqlitePool, url: &str) -> Result<YoutubeVideoInfo, AppError> {
     let clean_url = validate_youtube_url(url)?;
-    let caps = probe_media_capabilities().await;
-    if !caps.yt_dlp_available {
+    let yt_cmd = resolve_cli(db, "yt-dlp").await;
+    if probe_resolved_version(&yt_cmd, &["--version"])
+        .await
+        .is_none()
+    {
         return Err(AppError::External(format!(
-            "yt-dlp is not installed on this machine. Install it with: {INSTALL_HINT}"
+            "yt-dlp is not installed on this machine. Install it with: {INSTALL_HINT} or configure its local path in System & Tools."
         )));
     }
 
     let args = build_info_args(&clean_url);
-    let fut = Command::new("yt-dlp")
+    let mut cmd = yt_cmd.to_tokio_command();
+    let fut = cmd
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -405,6 +413,7 @@ pub async fn fetch_youtube_info(url: &str) -> Result<YoutubeVideoInfo, AppError>
 
 pub async fn run_youtube_download_job(
     ctx: JobContext,
+    yt_cmd: ResolvedCommand,
     url: String,
     mode: YoutubeDownloadMode,
     title_hint: Option<String>,
@@ -416,7 +425,8 @@ pub async fn run_youtube_download_job(
     let template_str = output_template.to_string_lossy().into_owned();
     let args = build_download_args(&url, mode, &template_str);
 
-    let mut child = Command::new("yt-dlp")
+    let mut cmd = yt_cmd.to_tokio_command();
+    let mut child = cmd
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

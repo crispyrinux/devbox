@@ -9,6 +9,8 @@ use tokio::process::Command;
 
 use crate::ai;
 use crate::error::AppError;
+use crate::system::cli_paths::resolve_cli;
+use crate::system::probe::probe_resolved_version;
 
 pub const MAX_OCR_UPLOAD_BYTES: usize = 20 * 1024 * 1024;
 pub const TESSERACT_INSTALL_HINT: &str = "winget install UB-Mannheim.TesseractOCR";
@@ -88,10 +90,11 @@ async fn probe_cli(bin: &str, args: &[&str]) -> Option<String> {
 }
 
 pub async fn probe_specialist_capabilities(db: &SqlitePool) -> SpecialistCapabilities {
+    let tess_cmd = resolve_cli(db, "tesseract").await;
     let ((tess_ver, gltf_ver), ai_res) = tokio::join!(
         async {
             tokio::join!(
-                probe_cli("tesseract", &["--version"]),
+                probe_resolved_version(&tess_cmd, &["--version"]),
                 probe_cli("gltf-transform", &["--version"]),
             )
         },
@@ -112,14 +115,17 @@ pub async fn probe_specialist_capabilities(db: &SqlitePool) -> SpecialistCapabil
 }
 
 pub async fn run_tesseract_ocr(
+    db: &SqlitePool,
     input_path: &Path,
     filename: &str,
     lang: &str,
 ) -> Result<OcrResultResponse, AppError> {
     let started = Instant::now();
     let args = build_tesseract_args(input_path, lang);
+    let tess_cmd = resolve_cli(db, "tesseract").await;
 
-    let fut = Command::new("tesseract")
+    let mut cmd = tess_cmd.to_tokio_command();
+    let fut = cmd
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

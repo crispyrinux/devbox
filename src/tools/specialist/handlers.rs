@@ -140,7 +140,7 @@ pub async fn ocr_handler(
     let img_path = scoped.join(format!("input.{ext}"));
     tokio::fs::write(&img_path, &bytes).await?;
 
-    let result = run_tesseract_ocr(&img_path, &filename, &lang).await;
+    let result = run_tesseract_ocr(&state.db, &img_path, &filename, &lang).await;
     let _ = tokio::fs::remove_dir_all(&scoped).await;
 
     Ok(Json(result?))

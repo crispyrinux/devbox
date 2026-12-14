@@ -6,6 +6,7 @@ import type {
   BatchImagesResponse,
   CertKeyType,
   CleanupReport,
+  CliProbeResult,
   ClearJobsHistoryResponse,
   CreateDemoJobPayload,
   CreateItemPayload,
@@ -42,6 +43,7 @@ import type {
   KillProcessResponse,
   LanDropStatus,
   MarkitdownBatchResponse,
+  MarkitdownEngine,
   MarkdownQaMode,
   MarkdownQaResponse,
   MdToPdfPayload,
@@ -695,10 +697,12 @@ export function enqueueMdToPdf(payload: MdToPdfPayload): Promise<JobRecord> {
 
 export async function convertMarkitdownFiles(
   files: File[],
-  useAiPdfCleanup: boolean
+  useAiPdfCleanup: boolean,
+  engine: MarkitdownEngine = "rust"
 ): Promise<MarkitdownBatchResponse> {
   const form = new FormData();
   form.append("use_ai_pdf_cleanup", useAiPdfCleanup ? "true" : "false");
+  form.append("engine", engine);
   for (const file of files) {
     form.append("file", file);
   }
@@ -707,6 +711,19 @@ export async function convertMarkitdownFiles(
     body: form,
   });
   return parseResponse<MarkitdownBatchResponse>(response);
+}
+
+export function updateCliPath(
+  toolKey: string,
+  customPath: string
+): Promise<CliProbeResult[]> {
+  return requestJson<CliProbeResult[]>("/api/system/cli-paths", {
+    method: "PUT",
+    body: JSON.stringify({
+      tool_key: toolKey,
+      custom_path: customPath,
+    }),
+  });
 }
 
 export async function inspectPdfFile(file: File): Promise<PdfInspectResponse> {

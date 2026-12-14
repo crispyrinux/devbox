@@ -5,11 +5,12 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
-use tokio::process::Command;
 use url::Url;
 
 use crate::ai::{self, AiMessage, AiProvider, AiRequest, AiRole};
 use crate::error::AppError;
+use crate::system::cli_paths::resolve_cli;
+use crate::system::probe::probe_resolved_version;
 
 use super::github::{is_valid_github_segment, parse_github_url};
 use super::model::ItemCategory;
@@ -168,7 +169,7 @@ pub fn build_yt_dlp_caption_args(url: &str) -> Vec<String> {
 }
 
 pub async fn probe_inbox_media_capabilities(db: &SqlitePool) -> InboxMediaCapabilities {
-    let (yt_dlp_version, ai_res) = tokio::join!(probe_yt_dlp(), ai::repo::get_settings(db));
+    let (yt_dlp_version, ai_res) = tokio::join!(probe_yt_dlp(db), ai::repo::get_settings(db));
     let ai_backend = ai_res
         .map(|s| s.active_backend.as_str().to_string())
         .unwrap_or_else(|_| "none".to_string());
@@ -181,28 +182,9 @@ pub async fn probe_inbox_media_capabilities(db: &SqlitePool) -> InboxMediaCapabi
     }
 }
 
-async fn probe_yt_dlp() -> Option<String> {
-    let fut = Command::new("yt-dlp")
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .output();
-
-    let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(3), fut).await else {
-        return None;
-    };
-    if !output.status.success() {
-        return None;
-    }
-
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .next()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
+async fn probe_yt_dlp(db: &SqlitePool) -> Option<String> {
+    let yt_cmd = resolve_cli(db, "yt-dlp").await;
+    probe_resolved_version(&yt_cmd, &["--version"]).await
 }
 
 pub fn truncate_utf8_to_bytes(raw: &str, max_bytes: usize) -> String {
@@ -217,11 +199,14 @@ pub fn truncate_utf8_to_bytes(raw: &str, max_bytes: usize) -> String {
 }
 
 pub async fn fetch_social_caption(
+    db: &SqlitePool,
     platform: SocialPlatform,
     url: &Url,
 ) -> Result<FetchedSocialMedia, AppError> {
+    let yt_cmd = resolve_cli(db, "yt-dlp").await;
     let args = build_yt_dlp_caption_args(url.as_str());
-    let fut = Command::new("yt-dlp")
+    let mut cmd = yt_cmd.to_tokio_command();
+    let fut = cmd
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

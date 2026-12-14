@@ -3,6 +3,7 @@ import {
   fetchSystemStatus,
   fetchToolsCatalog,
   triggerTempCleanup,
+  updateCliPath,
 } from "../../lib/api";
 import type {
   CleanupReport,
@@ -178,7 +179,15 @@ export function SystemPage({ onOpenTool }: SystemPageProps) {
         )}
       </section>
 
-      <CliStatusTable clis={status.cli_tools} />
+      <CliStatusTable
+        clis={status.cli_tools}
+        onSavePath={async (toolKey, customPath) => {
+          const updatedClis = await updateCliPath(toolKey, customPath);
+          setStatus((prev) =>
+            prev ? { ...prev, cli_tools: updatedClis } : prev
+          );
+        }}
+      />
 
       <ToolRegistryList tools={tools} onOpenTool={onOpenTool} />
     </div>

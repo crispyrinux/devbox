@@ -3142,3 +3142,69 @@ async fn embedded_ui_serves_index_html_and_preserves_api_404() {
         .expect("missing api resp");
     assert_eq!(missing_api_resp.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn system_cli_path_overrides_validate_persist_and_reset() {
+    let (app, tmp) = setup_test_app().await;
+
+    // Reject unknown tool key and missing path
+    let (bad_key, _) = send_json(
+        &app,
+        Method::PUT,
+        "/api/system/cli-paths",
+        Some(json!({ "tool_key": "unknown-bin", "custom_path": "C:\\Windows" })),
+    )
+    .await;
+    assert_eq!(bad_key, StatusCode::BAD_REQUEST);
+
+    let (bad_path, _) = send_json(
+        &app,
+        Method::PUT,
+        "/api/system/cli-paths",
+        Some(json!({ "tool_key": "yt-dlp", "custom_path": "Z:\\no\\such\\dir" })),
+    )
+    .await;
+    assert_eq!(bad_path, StatusCode::BAD_REQUEST);
+
+    // Save a valid simulated yt-dlp repo directory
+    let yt_dir = tmp.path().join("yt-dlp-repo");
+    std::fs::create_dir_all(yt_dir.join("yt_dlp")).expect("mkdir yt_dlp");
+    std::fs::write(yt_dir.join("yt_dlp").join("__main__.py"), "print('test')").expect("write");
+
+    let (save_status, cli_list) = send_json(
+        &app,
+        Method::PUT,
+        "/api/system/cli-paths",
+        Some(json!({
+            "tool_key": "yt-dlp",
+            "custom_path": yt_dir.to_string_lossy()
+        })),
+    )
+    .await;
+    assert_eq!(save_status, StatusCode::OK);
+    let yt_entry = cli_list
+        .as_array()
+        .expect("cli array")
+        .iter()
+        .find(|item| item["binary"] == "yt-dlp")
+        .expect("yt-dlp entry");
+    assert_eq!(yt_entry["source"], "override");
+    assert_eq!(yt_entry["custom_path"], yt_dir.to_string_lossy().as_ref());
+
+    // Reset override with empty custom_path
+    let (reset_status, after_reset) = send_json(
+        &app,
+        Method::PUT,
+        "/api/system/cli-paths",
+        Some(json!({ "tool_key": "yt-dlp", "custom_path": "" })),
+    )
+    .await;
+    assert_eq!(reset_status, StatusCode::OK);
+    let yt_reset = after_reset
+        .as_array()
+        .expect("cli array")
+        .iter()
+        .find(|item| item["binary"] == "yt-dlp")
+        .expect("yt-dlp entry");
+    assert!(yt_reset["custom_path"].is_null());
+}

@@ -328,6 +328,9 @@ export interface CliProbeResult {
   role: string;
   available: boolean;
   version: string | null;
+  custom_path: string | null;
+  resolved_path: string;
+  source: "override" | "env" | "path";
 }
 
 export interface TempStats {
@@ -554,9 +557,13 @@ export interface DocsCapabilities {
   pandoc_version: string | null;
   typst_available: boolean;
   typst_version: string | null;
+  markitdown_python_available: boolean;
+  markitdown_python_version: string | null;
   ai_backend: AiBackendKind;
   install_hint: string;
 }
+
+export type MarkitdownEngine = "rust" | "python";
 
 export type PdfConvertMode = "layout" | "ai_structure";
 export type AiStructureOutput = "docx" | "markdown";

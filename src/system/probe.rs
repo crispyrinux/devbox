@@ -2,8 +2,10 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use serde::Serialize;
-use tokio::process::Command;
+use sqlx::SqlitePool;
 use tokio::task::JoinSet;
+
+use super::cli_paths::{resolve_cli, ResolvedCommand};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CliProbeResult {
@@ -12,6 +14,9 @@ pub struct CliProbeResult {
     pub role: &'static str,
     pub available: bool,
     pub version: Option<String>,
+    pub custom_path: Option<String>,
+    pub resolved_path: String,
+    pub source: &'static str,
 }
 
 struct CliSpec {
@@ -27,6 +32,12 @@ const CLI_SPECS: &[CliSpec] = &[
         binary: "yt-dlp",
         args: &["--version"],
         role: "Media download & video metadata extraction",
+    },
+    CliSpec {
+        name: "MarkItDown (Python)",
+        binary: "markitdown",
+        args: &["--version"],
+        role: "Optional Python document-to-Markdown engine (PPTX, DOCX, PDF, etc.)",
     },
     CliSpec {
         name: "ffmpeg",
@@ -53,6 +64,12 @@ const CLI_SPECS: &[CliSpec] = &[
         role: "Markdown/report to PDF typesetting",
     },
     CliSpec {
+        name: "Tesseract OCR",
+        binary: "tesseract",
+        args: &["--version"],
+        role: "Local screenshot & document OCR text extraction",
+    },
+    CliSpec {
         name: "Antigravity CLI",
         binary: "agy",
         args: &["--version"],
@@ -60,11 +77,32 @@ const CLI_SPECS: &[CliSpec] = &[
     },
 ];
 
-pub async fn probe_all_clis() -> Vec<CliProbeResult> {
+pub async fn probe_resolved_version(resolved: &ResolvedCommand, args: &[&str]) -> Option<String> {
+    let mut cmd = resolved.to_tokio_command();
+    let future = cmd
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .output();
+
+    let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(4), future).await else {
+        return None;
+    };
+    if !output.status.success() {
+        return None;
+    }
+
+    first_non_empty_line(&output.stdout).or_else(|| first_non_empty_line(&output.stderr))
+}
+
+pub async fn probe_all_clis(db: &SqlitePool) -> Vec<CliProbeResult> {
     let mut set = JoinSet::new();
 
     for (idx, spec) in CLI_SPECS.iter().enumerate() {
-        set.spawn(async move { (idx, probe_one(spec).await) });
+        let pool = db.clone();
+        set.spawn(async move { (idx, probe_one(&pool, spec).await) });
     }
 
     let mut ordered: Vec<Option<CliProbeResult>> = vec![None; CLI_SPECS.len()];
@@ -79,43 +117,19 @@ pub async fn probe_all_clis() -> Vec<CliProbeResult> {
     ordered.into_iter().flatten().collect()
 }
 
-async fn probe_one(spec: &CliSpec) -> CliProbeResult {
-    let future = Command::new(spec.binary)
-        .args(spec.args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output();
-
-    let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(3), future).await else {
-        return CliProbeResult {
-            name: spec.name,
-            binary: spec.binary,
-            role: spec.role,
-            available: false,
-            version: None,
-        };
-    };
-
-    if !output.status.success() {
-        return CliProbeResult {
-            name: spec.name,
-            binary: spec.binary,
-            role: spec.role,
-            available: false,
-            version: None,
-        };
-    }
-
-    let stdout_line = first_non_empty_line(&output.stdout);
-    let version = stdout_line.or_else(|| first_non_empty_line(&output.stderr));
+async fn probe_one(db: &SqlitePool, spec: &CliSpec) -> CliProbeResult {
+    let resolved = resolve_cli(db, spec.binary).await;
+    let version = probe_resolved_version(&resolved, spec.args).await;
 
     CliProbeResult {
         name: spec.name,
         binary: spec.binary,
         role: spec.role,
-        available: true,
+        available: version.is_some(),
         version,
+        custom_path: resolved.custom_path,
+        resolved_path: resolved.display_path,
+        source: resolved.source,
     }
 }
 
