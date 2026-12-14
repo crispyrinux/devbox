@@ -1,6 +1,8 @@
 pub mod ai;
+pub mod cli;
 pub mod config;
 pub mod db;
+pub mod embedded_ui;
 pub mod error;
 pub mod jobs;
 pub mod secrets;
@@ -32,14 +34,13 @@ pub fn build_router(state: AppState) -> Router {
     let upload_api = tools::upload_router().layer(DefaultBodyLimit::max(MAX_UPLOAD_BODY_BYTES));
     let api_router = Router::new().merge(json_api).merge(upload_api);
 
-    let static_dir = state.config.static_dir.clone();
-    let index_html = static_dir.join("index.html");
-
     let app = Router::new().nest("/api", api_router);
-    let app = if index_html.is_file() {
-        app.fallback_service(ServeDir::new(static_dir).fallback(ServeFile::new(index_html)))
-    } else {
-        app
+    let app = match state.config.static_dir.as_ref() {
+        Some(static_dir) if static_dir.join("index.html").is_file() => {
+            let index_html = static_dir.join("index.html");
+            app.fallback_service(ServeDir::new(static_dir).fallback(ServeFile::new(index_html)))
+        }
+        _ => app.fallback(embedded_ui::serve_embedded_ui),
     };
 
     app.layer(TraceLayer::new_for_http()).with_state(state)

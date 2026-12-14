@@ -31,18 +31,32 @@ Backend Rust (Axum + Tokio)
   - `pandoc` & LibreOffice (`soffice`): konversi dokumen (PDF ke DOCX, dll.)
   - `tesseract`: OCR gambar/PDF scan (opsional)
 
-## Menjalankan DevBox (Lokal)
+## Menjalankan DevBox (Global CLI & Lokal)
 
-1. Build frontend statis agar disajikan langsung oleh server Axum:
+### Instalasi Global Single-Binary (Direkomendasikan)
+Setelah frontend di-build, seluruh UI ditanam (`rust-embed`) ke dalam satu file `devbox.exe` sehingga kamu cukup mengetik `devbox` dari terminal di folder mana pun:
+
+```powershell
+npm --prefix web install
+npm --prefix web run build
+cargo install --path . --force --locked
+```
+
+Lalu jalankan dari folder mana pun:
+```powershell
+devbox                    # Mulai server di http://127.0.0.1:3000 dan buka browser otomatis
+devbox --port 3001        # Jalankan di port khusus
+devbox --no-open          # Jalankan tanpa membuka browser otomatis
+devbox --help             # Lihat semua opsi CLI
+```
+Secara default, database SQLite dan direktori temp tersimpan konsisten di `%LOCALAPPDATA%\DevBox` (bisa di-override dengan `--data-dir` atau `DEVBOX_DATA_DIR`).
+
+### Mode Development
+1. Jalankan backend Rust dari root proyek:
    ```powershell
-   npm --prefix web install
-   npm --prefix web run build
+   cargo run -- --no-open
    ```
-2. Jalankan backend Rust (otomatis menjalankan migrasi SQLite ke `./data/devbox.db` dan bind di `http://127.0.0.1:3000`):
-   ```powershell
-   cargo run
-   ```
-3. Untuk development frontend dengan hot-reload (membutuhkan server Rust tetap berjalan di port 3000 sebagai proxy `/api`):
+2. Jalankan Vite hot-reload frontend (proxy `/api` ke port 3000):
    ```powershell
    npm --prefix web run dev
    ```

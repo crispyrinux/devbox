@@ -1,9 +1,12 @@
+use std::io::ErrorKind;
+use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
+use devbox::cli::{help_text, parse_cli_args};
 use devbox::config::AppConfig;
 use devbox::db::init_pool;
 use devbox::jobs::runner::JobRunner;
@@ -16,16 +19,34 @@ use devbox::{build_router, error::AppError};
 
 #[tokio::main]
 async fn main() {
+    let cli = match parse_cli_args(std::env::args()) {
+        Ok(opts) => opts,
+        Err(msg) => {
+            eprintln!("Error: {msg}");
+            std::process::exit(2);
+        }
+    };
+
+    if cli.show_help {
+        print!("{}", help_text());
+        return;
+    }
+
+    if cli.show_version {
+        println!("devbox {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+
     init_tracing();
 
-    if let Err(err) = run().await {
+    if let Err(err) = run(cli).await {
         tracing::error!(error = %err, "DevBox server terminated with error");
         std::process::exit(1);
     }
 }
 
-async fn run() -> Result<(), AppError> {
-    let config = Arc::new(AppConfig::from_env());
+async fn run(cli: devbox::cli::CliOptions) -> Result<(), AppError> {
+    let config = Arc::new(AppConfig::from_env_and_cli(&cli));
     tokio::fs::create_dir_all(&config.data_dir).await?;
 
     let db = init_pool(&config.db_path).await?;
@@ -64,9 +85,45 @@ async fn run() -> Result<(), AppError> {
 
     let app = build_router(state);
     let bind_addr = config.bind_addr();
-    let listener = TcpListener::bind(&bind_addr).await?;
+    let listener = match TcpListener::bind(&bind_addr).await {
+        Ok(l) => l,
+        Err(err) if err.kind() == ErrorKind::AddrInUse => {
+            eprintln!(
+                "Port {} is already in use on 127.0.0.1. Run 'devbox --port {}' or stop the existing process.",
+                config.port,
+                config.port.saturating_add(1)
+            );
+            return Err(AppError::Io(err));
+        }
+        Err(err) => return Err(AppError::Io(err)),
+    };
 
-    tracing::info!("DevBox listening on http://{bind_addr}");
+    let url = config.base_url();
+    let ui_mode = match config.static_dir.as_ref() {
+        Some(dir) if dir.join("index.html").is_file() => format!("disk ({})", dir.display()),
+        _ => "embedded (single binary)".to_string(),
+    };
+
+    println!();
+    println!(
+        "  DevBox v{} (Local Developer Workbench)",
+        env!("CARGO_PKG_VERSION")
+    );
+    println!("  URL      : {url}");
+    println!("  Data Dir : {}", config.data_dir.display());
+    println!("  UI Mode  : {ui_mode}");
+    println!("  Press Ctrl+C to stop.");
+    println!();
+
+    tracing::info!("DevBox listening on {url}");
+
+    if config.open_browser {
+        let open_url = url.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            open_local_browser(&open_url);
+        });
+    }
 
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
@@ -76,6 +133,37 @@ async fn run() -> Result<(), AppError> {
     let _ = lan_drop.stop().await;
     cleanup_handle.abort();
     Ok(())
+}
+
+/// Opens a strictly validated localhost URL in the user's default browser without invoking a shell.
+fn open_local_browser(url: &str) {
+    if !url.starts_with("http://127.0.0.1:") {
+        return;
+    }
+
+    #[cfg(windows)]
+    let _ = std::process::Command::new("explorer.exe")
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open")
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = std::process::Command::new("xdg-open")
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
 }
 
 fn init_tracing() {

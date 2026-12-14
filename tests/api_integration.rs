@@ -33,7 +33,8 @@ async fn setup_test_app() -> (axum::Router, tempfile::TempDir) {
         db_path: tmp.path().join("devbox.db"),
         temp_dir: tmp.path().join("tmp"),
         temp_ttl_secs: 3600,
-        static_dir: tmp.path().join("missing-dist"),
+        static_dir: None,
+        open_browser: false,
     });
 
     let lan_drop = Arc::new(LanDropManager::new(Arc::clone(&temp)));
@@ -3094,4 +3095,50 @@ async fn specialist_evm_glb_ocr_and_markdown_qa_work() {
         .contains("Slice 5.4"));
 
     mock_task.abort();
+}
+
+#[tokio::test]
+async fn embedded_ui_serves_index_html_and_preserves_api_404() {
+    let (app, _tmp) = setup_test_app().await;
+
+    let root_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/")
+                .body(Body::empty())
+                .expect("root req"),
+        )
+        .await
+        .expect("root resp");
+    assert_eq!(root_resp.status(), StatusCode::OK);
+    assert_eq!(
+        root_resp
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-cache")
+    );
+    let html_bytes = root_resp
+        .into_body()
+        .collect()
+        .await
+        .expect("html bytes")
+        .to_bytes();
+    let html = String::from_utf8_lossy(&html_bytes);
+    assert!(html.contains("DevBox"));
+
+    let missing_api_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/does-not-exist")
+                .body(Body::empty())
+                .expect("missing api req"),
+        )
+        .await
+        .expect("missing api resp");
+    assert_eq!(missing_api_resp.status(), StatusCode::NOT_FOUND);
 }

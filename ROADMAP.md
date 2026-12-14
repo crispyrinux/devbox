@@ -46,5 +46,5 @@ Pengembangan dilakukan bertahap: satu fitur kecil per iterasi, disertai `cargo t
 - [x] Security & Crypto utilities: Certificate/PEM inspector + self-signed generator (`x509-parser`, `rcgen`), Keypair generator (Ed25519/X25519/RSA).
 - [x] Spesialis (opsional sesuai kebutuhan): EVM toolkit (`tiny-keccak`, Wei/Gwei/Ether, EIP-55, ABI calldata), GLB 3D asset inspector (pure-Rust binary glTF 2.0 + deteksi `gltf-transform`), OCR lokal (Tesseract), ringkasan/Q&A Markdown via AI Layer.
 
-## Fase 6 — Packaging Desktop (Opsional)
-- [ ] Evaluasi & bungkus sebagai aplikasi desktop dengan **Tauri** agar berjalan native secara lokal tanpa perlu menyalakan server manual.
+## Fase 6 — Packaging Global Single-Binary CLI (`devbox`) (Selesai)
+- [x] Embed frontend `web/dist` langsung ke dalam binary (`rust-embed` + `mime_guess`), pindahkan default `data_dir` ke `%LOCALAPPDATA%\DevBox` agar database & temp konsisten dari folder mana pun, tambah argumen CLI (`--port`, `--no-open`, `--data-dir`, `--static-dir`, `--help`, `--version`) + auto-open browser aman, dan install global ke `%USERPROFILE%\.cargo\bin\devbox.exe` (opsi Tauri desktop tidak diperlukan untuk alur CLI + browser).
