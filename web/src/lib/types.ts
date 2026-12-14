@@ -597,3 +597,29 @@ export interface MdToPdfPreviewResponse {
   suggested_filename: string;
   byte_length: number;
 }
+
+export interface MarkitdownItemResponse {
+  filename: string;
+  format: string | null;
+  ok: boolean;
+  markdown_preview: string;
+  truncated_preview: boolean;
+  char_count: number;
+  low_text_pdf: boolean;
+  ai_refined: boolean;
+  warnings: string[];
+  error: string | null;
+}
+
+export interface MarkitdownBatchResponse {
+  batch_id: string;
+  total: number;
+  succeeded: number;
+  failed: number;
+  duration_ms: number;
+  is_zip: boolean;
+  download_filename: string | null;
+  download_url: string | null;
+  ai_warning: string | null;
+  items: MarkitdownItemResponse[];
+}

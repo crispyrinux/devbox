@@ -29,6 +29,7 @@ import type {
   JwtInspectResponse,
   KillProcessResponse,
   LanDropStatus,
+  MarkitdownBatchResponse,
   MdToPdfPayload,
   MdToPdfPreviewResponse,
   MediaCapabilities,
@@ -664,4 +665,20 @@ export function enqueueMdToPdf(payload: MdToPdfPayload): Promise<JobRecord> {
     method: "POST",
     body: JSON.stringify(payload),
   });
+}
+
+export async function convertMarkitdownFiles(
+  files: File[],
+  useAiPdfCleanup: boolean
+): Promise<MarkitdownBatchResponse> {
+  const form = new FormData();
+  form.append("use_ai_pdf_cleanup", useAiPdfCleanup ? "true" : "false");
+  for (const file of files) {
+    form.append("file", file);
+  }
+  const response = await fetch("/api/tools/docs/markitdown", {
+    method: "POST",
+    body: form,
+  });
+  return parseResponse<MarkitdownBatchResponse>(response);
 }

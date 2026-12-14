@@ -1,0 +1,24 @@
+[package]
+name = "markitdown-rs"
+version = "0.1.0"
+edition = "2021"
+description = "Pure-Rust batch document-to-Markdown converter (HTML, Excel, DOCX, PDF, CSV) with rayon parallelism."
+
+[dependencies]
+calamine = "0.28"
+htmd = "0.2"
+infer = "0.19"
+lopdf = "0.34"
+quick-xml = "0.37"
+rayon = "1"
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+sysinfo = { version = "0.33", default-features = false, features = ["system"] }
+
+[[bench]]
+name = "markitdown_bench"
+harness = false

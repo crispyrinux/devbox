@@ -32,13 +32,13 @@ Pengembangan dilakukan bertahap: satu fitur kecil per iterasi, disertai `cargo t
 - [x] **Markdown → PDF** — orkestrasi Typst / Pandoc untuk laporan dan dokumen rapi.
 - [x] **Discovery Inbox (Ekspansi IG/TikTok + AI):**
   - [x] Ekstrak caption link IG/TikTok via `yt-dlp --dump-json --skip-download` + AI extraction nama repo/skill (dengan konfirmasi user).
-- [ ] **Document-to-Markdown (`markitdown-rs`)** — implementasi murni Rust bertahap:
-  - [ ] HTML → Markdown (`htmd`)
-  - [ ] Excel → Markdown (`calamine`)
-  - [ ] DOCX → Markdown (`zip` + `quick-xml` / `docx-rs`)
-  - [ ] PDF → Markdown (`pdfium-render` / `pdf-extract` + opsi AI vision untuk PDF scan)
-  - [ ] Pemrosesan batch paralel (`rayon`)
-- [ ] **Benchmark (`criterion`)** — bandingkan kecepatan & memori `markitdown-rs` vs `markitdown` Python asli.
+- [x] **Document-to-Markdown (`markitdown-rs`)** — implementasi murni Rust bertahap:
+  - [x] HTML → Markdown (`htmd`)
+  - [x] Excel → Markdown (`calamine`)
+  - [x] DOCX → Markdown (`zip` + `quick-xml` / `docx-rs`)
+  - [x] PDF → Markdown (`pdfium-render` / `pdf-extract` + opsi AI vision untuk PDF scan)
+  - [x] Pemrosesan batch paralel (`rayon`)
+- [x] **Benchmark (`criterion`)** — bandingkan kecepatan & memori `markitdown-rs` vs `markitdown` Python asli.
 
 ## Fase 5 — Ekspansi Tools
 - [ ] PDF utilities (merge, split, rotate, compress, watermark).

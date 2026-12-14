@@ -118,9 +118,9 @@ pub fn tool_catalog() -> Vec<ToolMeta> {
             id: "markitdown-rs",
             name: "Document to Markdown (markitdown-rs)",
             category: "Documents & Files",
-            status: "planned",
-            summary: "Batch pure-Rust conversion from HTML, Excel, DOCX, and PDF to Markdown.",
-            route: None,
+            status: "active",
+            summary: "Batch pure-Rust conversion from HTML, Excel, DOCX, PDF, CSV, and ZIP bundles to Markdown using rayon.",
+            route: Some("/docs"),
         },
         ToolMeta {
             id: "ai-settings",

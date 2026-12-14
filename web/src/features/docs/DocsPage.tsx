@@ -1,12 +1,14 @@
 import { useState } from "react";
+import { MarkitdownPanel } from "./MarkitdownPanel";
 import { MdToPdfPanel } from "./MdToPdfPanel";
 import { PdfDocxPanel } from "./PdfDocxPanel";
 
-type DocsTab = "pdf-docx" | "md-pdf";
+type DocsTab = "pdf-docx" | "md-pdf" | "markitdown";
 
 const TABS: Array<{ id: DocsTab; label: string }> = [
   { id: "pdf-docx", label: "PDF <-> DOCX" },
   { id: "md-pdf", label: "Markdown -> PDF" },
+  { id: "markitdown", label: "Docs -> Markdown (Rust)" },
 ];
 
 export function DocsPage() {
@@ -20,12 +22,12 @@ export function DocsPage() {
             Document Conversion
           </h1>
           <p className="text-sm" style={{ color: "var(--text-secondary)" }}>
-            Convert PDF/DOCX documents via LibreOffice or AI structure validation, and compile Markdown to styled PDFs with Typst or Pandoc.
+            Convert PDF/DOCX via LibreOffice or AI structure validation, compile Markdown to PDFs with Typst/Pandoc, and batch convert documents to Markdown in pure Rust.
           </p>
         </div>
 
         <div
-          className="inline-flex rounded-[4px] border p-1 gap-1"
+          className="flex flex-wrap rounded-[4px] border p-1 gap-1"
           style={{
             backgroundColor: "var(--bg-elevated)",
             borderColor: "var(--border-default)",
@@ -62,7 +64,9 @@ export function DocsPage() {
         </div>
       </div>
 
-      {activeTab === "pdf-docx" ? <PdfDocxPanel /> : <MdToPdfPanel />}
+      {activeTab === "pdf-docx" && <PdfDocxPanel />}
+      {activeTab === "md-pdf" && <MdToPdfPanel />}
+      {activeTab === "markitdown" && <MarkitdownPanel />}
     </div>
   );
 }

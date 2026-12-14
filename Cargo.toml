@@ -1,3 +1,7 @@
+[workspace]
+members = [".", "crates/markitdown-rs"]
+resolver = "2"
+
 [package]
 name = "devbox"
 version = "0.1.0"
@@ -29,6 +33,7 @@ jsonwebtoken = { version = "10", default-features = false, features = ["rust_cry
 keyring = { version = "3", features = ["windows-native"] }
 local-ip-address = "0.6"
 lopdf = "0.34"
+markitdown-rs = { path = "crates/markitdown-rs" }
 md-5 = "0.10"
 nanoid = "0.4"
 netstat2 = "0.11"

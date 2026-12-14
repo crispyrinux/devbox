@@ -2128,3 +2128,201 @@ async fn inbox_media_extraction_ai_mock_and_url_update_work() {
 
     mock_task.abort();
 }
+
+#[tokio::test]
+async fn docs_markitdown_single_batch_zip_and_guardrails_work() {
+    use markitdown_rs::fixtures::{
+        sample_docx_bytes, sample_html_bytes, sample_pdf_bytes, sample_xlsx_bytes,
+    };
+    use std::io::{Cursor, Write};
+    use zip::write::SimpleFileOptions;
+    use zip::ZipWriter;
+
+    let (app, _tmp) = setup_test_app().await;
+
+    // 1. Tool catalog lists markitdown-rs as active
+    let (tools_status, tools_body) = send_json(&app, Method::GET, "/api/tools", None).await;
+    assert_eq!(tools_status, StatusCode::OK);
+    let md_tool = tools_body
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .find(|item| item["id"] == "markitdown-rs")
+        .expect("markitdown-rs in catalog");
+    assert_eq!(md_tool["status"], "active");
+    assert_eq!(md_tool["route"], "/docs");
+
+    // 2. Single HTML file upload -> direct .md download
+    let b_single = "----DevBoxMarkitdownSingle";
+    let html_bytes = sample_html_bytes(10);
+    let single_body =
+        build_multipart_images_body(b_single, &[], &[("quarterly.html", &html_bytes)]);
+    let single_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/docs/markitdown")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b_single}"),
+                )
+                .body(Body::from(single_body))
+                .expect("single req"),
+        )
+        .await
+        .expect("single resp");
+    assert_eq!(single_resp.status(), StatusCode::OK);
+    let single_raw = single_resp
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    let single_json: Value = serde_json::from_slice(&single_raw).expect("single json");
+    assert_eq!(single_json["succeeded"], 1);
+    assert_eq!(single_json["is_zip"], false);
+    assert_eq!(single_json["download_filename"], "quarterly.md");
+    assert!(single_json["items"][0]["markdown_preview"]
+        .as_str()
+        .unwrap_or("")
+        .contains("DevBox Quarterly Report 10"));
+
+    let dl_url = single_json["download_url"].as_str().expect("download_url");
+    let dl_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(dl_url)
+                .body(Body::empty())
+                .expect("dl req"),
+        )
+        .await
+        .expect("dl resp");
+    assert_eq!(dl_resp.status(), StatusCode::OK);
+    let dl_bytes = dl_resp
+        .into_body()
+        .collect()
+        .await
+        .expect("dl bytes")
+        .to_bytes();
+    assert!(String::from_utf8_lossy(&dl_bytes).contains("DevBox Quarterly Report 10"));
+
+    // 3. Multi-file batch (HTML + DOCX + XLSX + PDF) -> ZIP download
+    let b_batch = "----DevBoxMarkitdownBatch";
+    let docx_bytes = sample_docx_bytes(20);
+    let xlsx_bytes = sample_xlsx_bytes(30);
+    let pdf_bytes = sample_pdf_bytes("DevBox Integration PDF Batch Document");
+    let batch_body = build_multipart_images_body(
+        b_batch,
+        &[],
+        &[
+            ("report.html", &html_bytes),
+            ("spec.docx", &docx_bytes),
+            ("metrics.xlsx", &xlsx_bytes),
+            ("brief.pdf", &pdf_bytes),
+        ],
+    );
+    let batch_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/docs/markitdown")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b_batch}"),
+                )
+                .body(Body::from(batch_body))
+                .expect("batch req"),
+        )
+        .await
+        .expect("batch resp");
+    assert_eq!(batch_resp.status(), StatusCode::OK);
+    let batch_raw = batch_resp
+        .into_body()
+        .collect()
+        .await
+        .expect("batch body")
+        .to_bytes();
+    let batch_json: Value = serde_json::from_slice(&batch_raw).expect("batch json");
+    assert_eq!(batch_json["total"], 4);
+    assert_eq!(batch_json["succeeded"], 4);
+    assert_eq!(batch_json["is_zip"], true);
+    assert_eq!(batch_json["download_filename"], "devbox-markdown-batch.zip");
+
+    let zip_dl_url = batch_json["download_url"].as_str().expect("zip url");
+    let zip_dl_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(zip_dl_url)
+                .body(Body::empty())
+                .expect("zip dl req"),
+        )
+        .await
+        .expect("zip dl resp");
+    assert_eq!(zip_dl_resp.status(), StatusCode::OK);
+    let zip_dl_bytes = zip_dl_resp
+        .into_body()
+        .collect()
+        .await
+        .expect("zip bytes")
+        .to_bytes();
+    assert_eq!(&zip_dl_bytes[..2], b"PK");
+
+    // 4. ZIP batch archive upload unpacking + invalid batch_id traversal guard
+    let mut bundle_cur = Cursor::new(Vec::new());
+    {
+        let mut zw = ZipWriter::new(&mut bundle_cur);
+        zw.start_file("nested/doc.docx", SimpleFileOptions::default())
+            .expect("start docx");
+        zw.write_all(&docx_bytes).expect("write docx");
+        zw.start_file("nested/sheet.xlsx", SimpleFileOptions::default())
+            .expect("start xlsx");
+        zw.write_all(&xlsx_bytes).expect("write xlsx");
+        zw.finish().expect("finish zip");
+    }
+    let bundle_bytes = bundle_cur.into_inner();
+    let b_zip = "----DevBoxMarkitdownZip";
+    let zip_up_body = build_multipart_images_body(b_zip, &[], &[("bundle.zip", &bundle_bytes)]);
+    let zip_up_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/docs/markitdown")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b_zip}"),
+                )
+                .body(Body::from(zip_up_body))
+                .expect("zip up req"),
+        )
+        .await
+        .expect("zip up resp");
+    assert_eq!(zip_up_resp.status(), StatusCode::OK);
+    let zip_up_raw = zip_up_resp
+        .into_body()
+        .collect()
+        .await
+        .expect("zip up body")
+        .to_bytes();
+    let zip_up_json: Value = serde_json::from_slice(&zip_up_raw).expect("zip up json");
+    assert_eq!(zip_up_json["total"], 2);
+    assert_eq!(zip_up_json["succeeded"], 2);
+
+    let traversal_resp = app
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/tools/docs/markitdown/download/not-a-uuid")
+                .body(Body::empty())
+                .expect("bad id req"),
+        )
+        .await
+        .expect("bad id resp");
+    assert_eq!(traversal_resp.status(), StatusCode::BAD_REQUEST);
+}
