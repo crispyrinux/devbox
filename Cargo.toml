@@ -24,6 +24,7 @@ blake3 = "1"
 chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = "0.10"
 croner = "2"
+ed25519-dalek = { version = "2", features = ["rand_core", "pkcs8", "pem"] }
 fancy-regex = "0.14"
 hex = "0.4"
 hmac = "0.12"
@@ -37,11 +38,16 @@ markitdown-rs = { path = "crates/markitdown-rs" }
 md-5 = "0.10"
 nanoid = "0.4"
 netstat2 = "0.11"
+p256 = { version = "0.13", features = ["ecdsa", "pkcs8", "pem"] }
 percent-encoding = "2"
+pkcs8 = { version = "0.10", features = ["pem", "std"] }
 qrcode = { version = "0.14", default-features = false }
+rand = "0.8"
 rayon = "1"
+rcgen = { version = "0.13", default-features = false, features = ["pem"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls"] }
 rqrr = "0.9"
+rsa = { version = "0.9", features = ["pem", "sha2"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml_ng = "0.10"
@@ -63,6 +69,8 @@ ulid = "1"
 url = "2"
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
 walkdir = "2"
+x25519-dalek = { version = "2", features = ["static_secrets", "getrandom"] }
+x509-parser = "0.17"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]

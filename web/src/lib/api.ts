@@ -4,6 +4,7 @@ import type {
   AiTestPayload,
   AiTestResponse,
   BatchImagesResponse,
+  CertKeyType,
   CleanupReport,
   ClearJobsHistoryResponse,
   CreateDemoJobPayload,
@@ -19,16 +20,19 @@ import type {
   FfmpegAudioFormat,
   GenerateIdsPayload,
   GenerateIdsResponse,
+  GenerateKeypairResponse,
   HashAlgorithm,
   HashResponse,
   HashTextPayload,
   InboxListResponse,
   InboxMediaCapabilities,
+  InspectCertResponse,
   ItemCategory,
   ItemStatus,
   JobRecord,
   JwtInspectPayload,
   JwtInspectResponse,
+  KeypairAlgorithm,
   KillProcessResponse,
   LanDropStatus,
   MarkitdownBatchResponse,
@@ -53,6 +57,7 @@ import type {
   RenamePair,
   RenamePreviewResponse,
   RenameUndoResponse,
+  SelfSignedCertResponse,
   SharedDropFile,
   SqlFormatPayload,
   SqlFormatResponse,
@@ -851,5 +856,35 @@ export function analyzeDiskUsage(payload: {
   return requestJson<DiskUsageResponse>("/api/tools/files/disk-usage", {
     method: "POST",
     body: JSON.stringify(payload),
+  });
+}
+
+export function inspectPemCertificates(pem: string): Promise<InspectCertResponse> {
+  return requestJson<InspectCertResponse>("/api/tools/certs/inspect", {
+    method: "POST",
+    body: JSON.stringify({ pem }),
+  });
+}
+
+export function generateSelfSignedCert(payload: {
+  common_name: string;
+  organization?: string;
+  san_entries?: string[];
+  validity_days?: number;
+  is_ca?: boolean;
+  key_type?: CertKeyType;
+}): Promise<SelfSignedCertResponse> {
+  return requestJson<SelfSignedCertResponse>("/api/tools/certs/self-signed", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function generateKeypair(
+  algorithm: KeypairAlgorithm
+): Promise<GenerateKeypairResponse> {
+  return requestJson<GenerateKeypairResponse>("/api/tools/certs/keypair", {
+    method: "POST",
+    body: JSON.stringify({ algorithm }),
   });
 }

@@ -1,4 +1,5 @@
 pub mod auth_tools;
+pub mod cert_crypto;
 pub mod crypto_encode;
 pub mod dev_text;
 pub mod discovery_inbox;
@@ -59,6 +60,14 @@ pub fn tool_catalog() -> Vec<ToolMeta> {
             status: "active",
             summary: "Inspect JWT headers/claims, verify HS/RS/ES/EdDSA signatures offline, and generate or verify Bcrypt and Argon2id hashes.",
             route: Some("/auth"),
+        },
+        ToolMeta {
+            id: "cert-crypto",
+            name: "X.509 Certificates & Keypair Generator",
+            category: "Developer Utilities",
+            status: "active",
+            summary: "Inspect PEM certificate chains, generate self-signed dev certs (SAN/CA), and create ephemeral Ed25519/X25519/P-256/RSA keypairs.",
+            route: Some("/auth/certs"),
         },
         ToolMeta {
             id: "formatters",
@@ -157,6 +166,7 @@ pub fn json_router() -> Router<AppState> {
         .nest("/tools/inbox", discovery_inbox::router())
         .nest("/tools/crypto", crypto_encode::json_router())
         .nest("/tools/auth", auth_tools::router())
+        .nest("/tools/certs", cert_crypto::router())
         .nest("/tools/qr", qr::json_router())
         .nest("/tools/text", dev_text::router())
         .nest("/tools/images", images::json_router())

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { TopBar, type ActiveView } from "./components/TopBar";
-import { AuthToolsPage } from "./features/auth/AuthToolsPage";
+import { AuthToolsPage, type AuthSubTab } from "./features/auth/AuthToolsPage";
 import { AiSettingsPage } from "./features/ai/AiSettingsPage";
 import { CryptoEncodePage } from "./features/crypto/CryptoEncodePage";
 import { DevTextPage } from "./features/dev_text/DevTextPage";
@@ -19,28 +19,31 @@ function parseHashState(): {
   view: ActiveView;
   networkTab: NetworkSubTab;
   docsTab: DocsSubTab;
+  authTab: AuthSubTab;
 } {
   if (typeof window === "undefined") {
-    return { view: "inbox", networkTab: "ports", docsTab: "pdf-docx" };
+    return { view: "inbox", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
   }
   const hash = window.location.hash.replace(/^#/, "").toLowerCase();
-  if (hash === "crypto") return { view: "crypto", networkTab: "ports", docsTab: "pdf-docx" };
-  if (hash === "auth") return { view: "auth", networkTab: "ports", docsTab: "pdf-docx" };
-  if (hash === "qr") return { view: "qr", networkTab: "ports", docsTab: "pdf-docx" };
-  if (hash === "text") return { view: "text", networkTab: "ports", docsTab: "pdf-docx" };
-  if (hash === "images") return { view: "images", networkTab: "ports", docsTab: "pdf-docx" };
-  if (hash === "media") return { view: "media", networkTab: "ports", docsTab: "pdf-docx" };
-  if (hash === "docs/md-pdf") return { view: "docs", networkTab: "ports", docsTab: "md-pdf" };
-  if (hash === "docs/markitdown") return { view: "docs", networkTab: "ports", docsTab: "markitdown" };
-  if (hash === "docs/pdf-utils") return { view: "docs", networkTab: "ports", docsTab: "pdf-utils" };
-  if (hash === "docs") return { view: "docs", networkTab: "ports", docsTab: "pdf-docx" };
-  if (hash === "files") return { view: "files", networkTab: "ports", docsTab: "pdf-docx" };
-  if (hash === "network/lan-drop") return { view: "network", networkTab: "lan-drop", docsTab: "pdf-docx" };
-  if (hash === "network") return { view: "network", networkTab: "ports", docsTab: "pdf-docx" };
-  if (hash === "jobs") return { view: "jobs", networkTab: "ports", docsTab: "pdf-docx" };
-  if (hash === "ai") return { view: "ai", networkTab: "ports", docsTab: "pdf-docx" };
-  if (hash === "system") return { view: "system", networkTab: "ports", docsTab: "pdf-docx" };
-  return { view: "inbox", networkTab: "ports", docsTab: "pdf-docx" };
+  if (hash === "crypto") return { view: "crypto", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
+  if (hash === "auth/certs") return { view: "auth", networkTab: "ports", docsTab: "pdf-docx", authTab: "certs" };
+  if (hash === "auth/keys") return { view: "auth", networkTab: "ports", docsTab: "pdf-docx", authTab: "keys" };
+  if (hash === "auth") return { view: "auth", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
+  if (hash === "qr") return { view: "qr", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
+  if (hash === "text") return { view: "text", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
+  if (hash === "images") return { view: "images", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
+  if (hash === "media") return { view: "media", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
+  if (hash === "docs/md-pdf") return { view: "docs", networkTab: "ports", docsTab: "md-pdf", authTab: "jwt" };
+  if (hash === "docs/markitdown") return { view: "docs", networkTab: "ports", docsTab: "markitdown", authTab: "jwt" };
+  if (hash === "docs/pdf-utils") return { view: "docs", networkTab: "ports", docsTab: "pdf-utils", authTab: "jwt" };
+  if (hash === "docs") return { view: "docs", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
+  if (hash === "files") return { view: "files", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
+  if (hash === "network/lan-drop") return { view: "network", networkTab: "lan-drop", docsTab: "pdf-docx", authTab: "jwt" };
+  if (hash === "network") return { view: "network", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
+  if (hash === "jobs") return { view: "jobs", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
+  if (hash === "ai") return { view: "ai", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
+  if (hash === "system") return { view: "system", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
+  return { view: "inbox", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
 }
 
 export function App() {
@@ -48,6 +51,7 @@ export function App() {
   const [activeView, setActiveView] = useState<ActiveView>(initial.view);
   const [networkTab, setNetworkTab] = useState<NetworkSubTab>(initial.networkTab);
   const [docsTab, setDocsTab] = useState<DocsSubTab>(initial.docsTab);
+  const [authTab, setAuthTab] = useState<AuthSubTab>(initial.authTab);
   const { theme, toggleTheme } = useTheme();
 
   useEffect(() => {
@@ -56,6 +60,7 @@ export function App() {
       setActiveView(next.view);
       setNetworkTab(next.networkTab);
       setDocsTab(next.docsTab);
+      setAuthTab(next.authTab);
     }
     window.addEventListener("hashchange", handleHashChange);
     return () => window.removeEventListener("hashchange", handleHashChange);
@@ -73,6 +78,13 @@ export function App() {
         setDocsTab("pdf-docx");
       }
     }
+    if (view === "auth") {
+      if (subHash === "password" || subHash === "certs" || subHash === "keys") {
+        setAuthTab(subHash);
+      } else {
+        setAuthTab("jwt");
+      }
+    }
     if (typeof window !== "undefined") {
       const targetHash = subHash ? `#${view}/${subHash}` : `#${view}`;
       if (window.location.hash !== targetHash) {
@@ -87,6 +99,8 @@ export function App() {
         selectView("crypto");
       } else if (toolId === "jwt-inspector") {
         selectView("auth");
+      } else if (toolId === "cert-crypto") {
+        selectView("auth", "certs");
       } else if (toolId === "qr") {
         selectView("qr");
       } else if (toolId === "formatters") {
@@ -130,7 +144,7 @@ export function App() {
       <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6">
         {activeView === "inbox" && <InboxPage />}
         {activeView === "crypto" && <CryptoEncodePage />}
-        {activeView === "auth" && <AuthToolsPage />}
+        {activeView === "auth" && <AuthToolsPage initialSubTab={authTab} />}
         {activeView === "qr" && <QrToolsPage />}
         {activeView === "text" && <DevTextPage />}
         {activeView === "images" && <ImageToolsPage />}

@@ -742,3 +742,57 @@ export interface DiskUsageResponse {
   entries: DiskEntryItem[];
   heavy_caches: DiskEntryItem[];
 }
+
+export type CertKeyType = "ecdsa_p256" | "ed25519" | "rsa_2048";
+export type KeypairAlgorithm =
+  | "ed25519"
+  | "x25519"
+  | "ecdsa_p256"
+  | "rsa_2048"
+  | "rsa_4096";
+
+export interface InspectedCertificate {
+  index: number;
+  version: string;
+  subject: string;
+  issuer: string;
+  serial_hex: string;
+  signature_algorithm: string;
+  public_key_algorithm: string;
+  public_key_bits: number | null;
+  not_before: string;
+  not_after: string;
+  is_expired: boolean;
+  days_remaining: number;
+  is_ca: boolean;
+  san_dns: string[];
+  san_ips: string[];
+  san_uris: string[];
+  san_emails: string[];
+  sha256_fingerprint: string;
+  blake3_fingerprint: string;
+}
+
+export interface InspectCertResponse {
+  count: number;
+  certificates: InspectedCertificate[];
+}
+
+export interface SelfSignedCertResponse {
+  certificate_pem: string;
+  private_key_pem: string;
+  key_type: string;
+  inspected: InspectedCertificate;
+  ephemeral_notice: string;
+}
+
+export interface GenerateKeypairResponse {
+  algorithm: string;
+  key_bits: number;
+  private_key_pem: string;
+  public_key_pem: string;
+  public_jwk: Record<string, unknown>;
+  private_jwk: Record<string, unknown>;
+  fingerprint_sha256: string;
+  ephemeral_notice: string;
+}

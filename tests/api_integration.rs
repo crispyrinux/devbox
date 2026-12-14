@@ -2711,3 +2711,98 @@ async fn file_utils_guardrails_duplicates_rename_undo_and_disk_usage_work() {
     assert_eq!(disk_body["total_bytes"], 14048);
     assert_eq!(disk_body["heavy_caches"][0]["name"], "node_modules");
 }
+
+#[tokio::test]
+async fn cert_crypto_inspect_self_signed_and_keypairs_work() {
+    let (app, _tmp) = setup_test_app().await;
+
+    // 1. Tool catalog lists cert-crypto as active
+    let (tools_status, tools_body) = send_json(&app, Method::GET, "/api/tools", None).await;
+    assert_eq!(tools_status, StatusCode::OK);
+    let cert_tool = tools_body
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .find(|item| item["id"] == "cert-crypto")
+        .expect("cert-crypto in catalog");
+    assert_eq!(cert_tool["status"], "active");
+
+    // 2. Generate self-signed cert (ECDSA P-256) with SANs
+    let (gen_status, gen_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/certs/self-signed",
+        Some(json!({
+            "common_name": "devbox.local",
+            "organization": "DevBox Local",
+            "san_entries": ["devbox.local", "127.0.0.1"],
+            "validity_days": 180,
+            "is_ca": true,
+            "key_type": "ecdsa_p256"
+        })),
+    )
+    .await;
+    assert_eq!(gen_status, StatusCode::OK);
+    let cert_pem = gen_body["certificate_pem"].as_str().expect("cert pem");
+    let key_pem = gen_body["private_key_pem"].as_str().expect("key pem");
+    assert!(cert_pem.contains("BEGIN CERTIFICATE"));
+    assert!(key_pem.contains("BEGIN PRIVATE KEY"));
+    assert_eq!(gen_body["inspected"]["is_ca"], true);
+
+    // 3. Inspect generated PEM certificate
+    let (ins_status, ins_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/certs/inspect",
+        Some(json!({ "pem": cert_pem })),
+    )
+    .await;
+    assert_eq!(ins_status, StatusCode::OK);
+    assert_eq!(ins_body["count"], 1);
+    assert!(ins_body["certificates"][0]["subject"]
+        .as_str()
+        .unwrap_or("")
+        .contains("devbox.local"));
+    assert_eq!(ins_body["certificates"][0]["is_expired"], false);
+
+    // 4. Reject invalid PEM & out-of-range validity
+    let (bad_pem_status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/certs/inspect",
+        Some(json!({ "pem": "not a valid pem" })),
+    )
+    .await;
+    assert_eq!(bad_pem_status, StatusCode::BAD_REQUEST);
+
+    let (bad_days_status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/certs/self-signed",
+        Some(json!({ "common_name": "localhost", "validity_days": 5000 })),
+    )
+    .await;
+    assert_eq!(bad_days_status, StatusCode::BAD_REQUEST);
+
+    // 5. Generate ephemeral keypairs (Ed25519, X25519, RSA-2048)
+    for alg in ["ed25519", "x25519", "ecdsa_p256", "rsa_2048"] {
+        let (kp_status, kp_body) = send_json(
+            &app,
+            Method::POST,
+            "/api/tools/certs/keypair",
+            Some(json!({ "algorithm": alg })),
+        )
+        .await;
+        assert_eq!(kp_status, StatusCode::OK);
+        assert_eq!(kp_body["algorithm"], alg);
+        assert!(kp_body["public_key_pem"]
+            .as_str()
+            .unwrap_or("")
+            .contains("BEGIN PUBLIC KEY"));
+        assert!(kp_body["private_key_pem"]
+            .as_str()
+            .unwrap_or("")
+            .contains("BEGIN PRIVATE KEY"));
+        assert!(kp_body["public_jwk"]["kty"].is_string());
+    }
+}
