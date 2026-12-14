@@ -796,3 +796,105 @@ export interface GenerateKeypairResponse {
   fingerprint_sha256: string;
   ephemeral_notice: string;
 }
+
+export type EvmUnit = "wei" | "gwei" | "ether";
+
+export interface EvmUnitsResponse {
+  wei: string;
+  gwei: string;
+  ether: string;
+  wei_hex: string;
+}
+
+export interface EvmAddressResponse {
+  input: string;
+  checksummed: string;
+  lowercase: string;
+  input_matches_checksum: boolean;
+}
+
+export interface EvmKeccakResponse {
+  keccak256: string;
+  selector_4byte: string;
+  byte_length: number;
+}
+
+export interface CalldataWord {
+  index: number;
+  byte_offset: number;
+  raw_hex: string;
+  as_address: string | null;
+  as_uint_dec: string | null;
+  ascii_hint: string | null;
+}
+
+export interface EvmCalldataResponse {
+  selector: string;
+  signature_matches: boolean | null;
+  expected_selector: string | null;
+  payload_bytes: number;
+  word_count: number;
+  trailing_hex: string | null;
+  words: CalldataWord[];
+}
+
+export interface GlbInspectResponse {
+  filename: string;
+  file_bytes: number;
+  gltf_version: number;
+  generator: string | null;
+  scene_count: number;
+  node_count: number;
+  mesh_count: number;
+  primitive_count: number;
+  total_vertices: number;
+  total_triangles: number;
+  material_count: number;
+  material_names: string[];
+  texture_count: number;
+  image_count: number;
+  embedded_image_bytes: number;
+  animation_count: number;
+  animation_names: string[];
+  bin_chunk_bytes: number;
+  extensions_used: string[];
+  extensions_required: string[];
+  bounds_min: [number, number, number] | null;
+  bounds_max: [number, number, number] | null;
+}
+
+export interface SpecialistCapabilities {
+  tesseract_available: boolean;
+  tesseract_version: string | null;
+  gltf_transform_available: boolean;
+  ai_backend: string;
+  tesseract_install_hint: string;
+}
+
+export interface OcrResultResponse {
+  filename: string;
+  lang: string;
+  text: string;
+  char_count: number;
+  word_count: number;
+  duration_ms: number;
+}
+
+export type MarkdownQaMode = "summarize" | "qa" | "extract_actions";
+
+export interface MarkdownDocStats {
+  heading_count: number;
+  word_count: number;
+  char_count: number;
+  code_block_count: number;
+  outline: string[];
+}
+
+export interface MarkdownQaResponse {
+  mode: MarkdownQaMode;
+  stats: MarkdownDocStats;
+  answer: string;
+  provider: string;
+  model: string;
+  latency_ms: number;
+}

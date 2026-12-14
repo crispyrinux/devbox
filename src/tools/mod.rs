@@ -10,6 +10,7 @@ pub mod media;
 pub mod network;
 pub mod pdf_utils;
 pub mod qr;
+pub mod specialist;
 
 use axum::routing::get;
 use axum::{Json, Router};
@@ -150,6 +151,14 @@ pub fn tool_catalog() -> Vec<ToolMeta> {
             route: Some("/files"),
         },
         ToolMeta {
+            id: "specialist",
+            name: "Specialist Tools (EVM, GLB, OCR, MD Q&A)",
+            category: "Developer Utilities",
+            status: "active",
+            summary: "EVM unit/EIP-55/Keccak/calldata toolkit, pure-Rust GLB 3D inspector, Tesseract local OCR, and opt-in AI Markdown Q&A.",
+            route: Some("/specialist"),
+        },
+        ToolMeta {
             id: "ai-settings",
             name: "AI Layer Settings",
             category: "AI & Knowledge",
@@ -174,6 +183,7 @@ pub fn json_router() -> Router<AppState> {
         .nest("/tools/docs", docs::json_router())
         .nest("/tools/pdf", pdf_utils::json_router())
         .nest("/tools/files", file_utils::router())
+        .nest("/tools/specialist", specialist::json_router())
         .nest("/tools/network", network::json_router())
 }
 
@@ -185,6 +195,7 @@ pub fn upload_router() -> Router<AppState> {
         .nest("/tools/media", media::upload_router())
         .nest("/tools/docs", docs::upload_router())
         .nest("/tools/pdf", pdf_utils::upload_router())
+        .nest("/tools/specialist", specialist::upload_router())
         .nest("/tools/network", network::upload_router())
 }
 

@@ -12,6 +12,7 @@ import { JobsPage } from "./features/jobs/JobsPage";
 import { MediaPage } from "./features/media/MediaPage";
 import { NetworkPage, type NetworkSubTab } from "./features/network/NetworkPage";
 import { QrToolsPage } from "./features/qr/QrToolsPage";
+import { SpecialistPage } from "./features/specialist/SpecialistPage";
 import { SystemPage } from "./features/system/SystemPage";
 import { useTheme } from "./hooks/useTheme";
 
@@ -38,6 +39,7 @@ function parseHashState(): {
   if (hash === "docs/pdf-utils") return { view: "docs", networkTab: "ports", docsTab: "pdf-utils", authTab: "jwt" };
   if (hash === "docs") return { view: "docs", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
   if (hash === "files") return { view: "files", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
+  if (hash === "specialist") return { view: "specialist", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
   if (hash === "network/lan-drop") return { view: "network", networkTab: "lan-drop", docsTab: "pdf-docx", authTab: "jwt" };
   if (hash === "network") return { view: "network", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
   if (hash === "jobs") return { view: "jobs", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
@@ -119,6 +121,8 @@ export function App() {
         selectView("docs", "pdf-utils");
       } else if (toolId === "file-utils") {
         selectView("files");
+      } else if (toolId === "specialist") {
+        selectView("specialist");
       } else if (toolId === "port-inspector") {
         selectView("network", undefined);
       } else if (toolId === "lan-drop") {
@@ -151,6 +155,7 @@ export function App() {
         {activeView === "media" && <MediaPage />}
         {activeView === "docs" && <DocsPage initialSubTab={docsTab} />}
         {activeView === "files" && <FileUtilsPage />}
+        {activeView === "specialist" && <SpecialistPage />}
         {activeView === "network" && <NetworkPage initialSubTab={networkTab} />}
         {activeView === "jobs" && <JobsPage />}
         {activeView === "ai" && <AiSettingsPage />}

@@ -1,6 +1,6 @@
 import type { Theme } from "../hooks/useTheme";
 
-export type ActiveView = "inbox" | "crypto" | "auth" | "qr" | "text" | "images" | "media" | "docs" | "files" | "network" | "jobs" | "ai" | "system";
+export type ActiveView = "inbox" | "crypto" | "auth" | "qr" | "text" | "images" | "media" | "docs" | "files" | "specialist" | "network" | "jobs" | "ai" | "system";
 
 interface TopBarProps {
   activeView: ActiveView;
@@ -19,6 +19,7 @@ const NAV_ITEMS: Array<{ id: ActiveView; label: string }> = [
   { id: "media", label: "Media" },
   { id: "docs", label: "Docs" },
   { id: "files", label: "Files" },
+  { id: "specialist", label: "Specialist" },
   { id: "network", label: "Network" },
   { id: "jobs", label: "Jobs" },
   { id: "ai", label: "AI Settings" },

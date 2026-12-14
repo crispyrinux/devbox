@@ -57,6 +57,7 @@ sqlformat = "0.3"
 sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "migrate", "chrono"] }
 sysinfo = { version = "0.33", default-features = false, features = ["system"] }
 thiserror = "2"
+tiny-keccak = { version = "2", features = ["keccak"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "process", "signal", "fs", "time"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 tokio-util = "0.7"

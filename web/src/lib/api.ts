@@ -15,12 +15,18 @@ import type {
   DuplicateScanResponse,
   EncodePayload,
   EncodeResponse,
+  EvmAddressResponse,
+  EvmCalldataResponse,
+  EvmKeccakResponse,
+  EvmUnit,
+  EvmUnitsResponse,
   ExtractMediaPayload,
   ExtractMediaResponse,
   FfmpegAudioFormat,
   GenerateIdsPayload,
   GenerateIdsResponse,
   GenerateKeypairResponse,
+  GlbInspectResponse,
   HashAlgorithm,
   HashResponse,
   HashTextPayload,
@@ -36,9 +42,12 @@ import type {
   KillProcessResponse,
   LanDropStatus,
   MarkitdownBatchResponse,
+  MarkdownQaMode,
+  MarkdownQaResponse,
   MdToPdfPayload,
   MdToPdfPreviewResponse,
   MediaCapabilities,
+  OcrResultResponse,
   OutputImageFormat,
   PasswordHashPayload,
   PasswordHashResponse,
@@ -59,6 +68,7 @@ import type {
   RenameUndoResponse,
   SelfSignedCertResponse,
   SharedDropFile,
+  SpecialistCapabilities,
   SqlFormatPayload,
   SqlFormatResponse,
   StartLanDropPayload,
@@ -886,5 +896,84 @@ export function generateKeypair(
   return requestJson<GenerateKeypairResponse>("/api/tools/certs/keypair", {
     method: "POST",
     body: JSON.stringify({ algorithm }),
+  });
+}
+
+export function fetchSpecialistCapabilities(): Promise<SpecialistCapabilities> {
+  return requestJson<SpecialistCapabilities>("/api/tools/specialist/capabilities");
+}
+
+export function convertEvmUnits(
+  amount: string,
+  unit: EvmUnit
+): Promise<EvmUnitsResponse> {
+  return requestJson<EvmUnitsResponse>("/api/tools/specialist/evm/units", {
+    method: "POST",
+    body: JSON.stringify({ amount, unit }),
+  });
+}
+
+export function checksumEvmAddress(address: string): Promise<EvmAddressResponse> {
+  return requestJson<EvmAddressResponse>("/api/tools/specialist/evm/address", {
+    method: "POST",
+    body: JSON.stringify({ address }),
+  });
+}
+
+export function computeEvmKeccak(
+  input: string,
+  isHex: boolean
+): Promise<EvmKeccakResponse> {
+  return requestJson<EvmKeccakResponse>("/api/tools/specialist/evm/keccak", {
+    method: "POST",
+    body: JSON.stringify({ input, is_hex: isHex }),
+  });
+}
+
+export function decodeEvmCalldata(
+  calldata: string,
+  signature?: string
+): Promise<EvmCalldataResponse> {
+  return requestJson<EvmCalldataResponse>("/api/tools/specialist/evm/calldata", {
+    method: "POST",
+    body: JSON.stringify({
+      calldata,
+      signature: signature && signature.trim() ? signature.trim() : undefined,
+    }),
+  });
+}
+
+export async function inspectGlbFile(file: File): Promise<GlbInspectResponse> {
+  const form = new FormData();
+  form.append("file", file);
+  const response = await fetch("/api/tools/specialist/glb/inspect", {
+    method: "POST",
+    body: form,
+  });
+  return parseResponse<GlbInspectResponse>(response);
+}
+
+export async function runLocalOcr(
+  file: File,
+  lang: string
+): Promise<OcrResultResponse> {
+  const form = new FormData();
+  form.append("lang", lang);
+  form.append("file", file);
+  const response = await fetch("/api/tools/specialist/ocr", {
+    method: "POST",
+    body: form,
+  });
+  return parseResponse<OcrResultResponse>(response);
+}
+
+export function runMarkdownQa(payload: {
+  markdown: string;
+  mode: MarkdownQaMode;
+  question?: string;
+}): Promise<MarkdownQaResponse> {
+  return requestJson<MarkdownQaResponse>("/api/tools/specialist/markdown-qa", {
+    method: "POST",
+    body: JSON.stringify(payload),
   });
 }

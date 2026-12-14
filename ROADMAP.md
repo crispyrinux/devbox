@@ -44,7 +44,7 @@ Pengembangan dilakukan bertahap: satu fitur kecil per iterasi, disertai `cargo t
 - [x] PDF utilities (merge, split, rotate, compress, watermark).
 - [x] File utilities: pencari file duplikat berbasis hash BLAKE3, batch rename dengan preview, disk usage analyzer.
 - [x] Security & Crypto utilities: Certificate/PEM inspector + self-signed generator (`x509-parser`, `rcgen`), Keypair generator (Ed25519/X25519/RSA).
-- [ ] Spesialis (opsional sesuai kebutuhan): EVM toolkit (`alloy`), GLB inspector/optimizer (`gltf` + `gltf-transform`), OCR lokal (Tesseract), ringkasan/Q&A Markdown via AI Layer.
+- [x] Spesialis (opsional sesuai kebutuhan): EVM toolkit (`tiny-keccak`, Wei/Gwei/Ether, EIP-55, ABI calldata), GLB 3D asset inspector (pure-Rust binary glTF 2.0 + deteksi `gltf-transform`), OCR lokal (Tesseract), ringkasan/Q&A Markdown via AI Layer.
 
 ## Fase 6 — Packaging Desktop (Opsional)
 - [ ] Evaluasi & bungkus sebagai aplikasi desktop dengan **Tauri** agar berjalan native secara lokal tanpa perlu menyalakan server manual.

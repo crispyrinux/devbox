@@ -2806,3 +2806,292 @@ async fn cert_crypto_inspect_self_signed_and_keypairs_work() {
         assert!(kp_body["public_jwk"]["kty"].is_string());
     }
 }
+
+fn build_minimal_test_glb() -> Vec<u8> {
+    let json = serde_json::json!({
+        "asset": { "version": "2.0", "generator": "DevBox-Integration-Test" },
+        "scenes": [{ "nodes": [0] }],
+        "nodes": [{ "mesh": 0 }],
+        "meshes": [{
+            "name": "DemoTri",
+            "primitives": [{ "attributes": { "POSITION": 0 }, "mode": 4 }]
+        }],
+        "accessors": [{
+            "componentType": 5126,
+            "count": 3,
+            "type": "VEC3",
+            "min": [0.0, 0.0, 0.0],
+            "max": [1.0, 1.0, 0.0]
+        }],
+        "materials": [{ "name": "WorkbenchSlate" }]
+    });
+    let mut json_bytes = serde_json::to_vec(&json).expect("glb json");
+    while !json_bytes.len().is_multiple_of(4) {
+        json_bytes.push(b' ');
+    }
+    let total_len = 12 + 8 + json_bytes.len();
+    let mut out = Vec::with_capacity(total_len);
+    out.extend_from_slice(b"glTF");
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&(total_len as u32).to_le_bytes());
+    out.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0x4E4F_534Au32.to_le_bytes());
+    out.extend_from_slice(&json_bytes);
+    out
+}
+
+#[tokio::test]
+async fn specialist_evm_glb_ocr_and_markdown_qa_work() {
+    use axum::routing::post;
+    use tokio::net::TcpListener;
+
+    let (app, _tmp) = setup_test_app().await;
+
+    // 1. Tool catalog & capabilities
+    let (tools_status, tools_body) = send_json(&app, Method::GET, "/api/tools", None).await;
+    assert_eq!(tools_status, StatusCode::OK);
+    let spec_tool = tools_body
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .find(|item| item["id"] == "specialist")
+        .expect("specialist in catalog");
+    assert_eq!(spec_tool["status"], "active");
+
+    let (cap_status, caps) = send_json(
+        &app,
+        Method::GET,
+        "/api/tools/specialist/capabilities",
+        None,
+    )
+    .await;
+    assert_eq!(cap_status, StatusCode::OK);
+    assert!(caps["tesseract_install_hint"]
+        .as_str()
+        .unwrap_or("")
+        .contains("TesseractOCR"));
+
+    // 2. EVM Toolkit: units, EIP-55 checksum, Keccak-256, ABI calldata
+    let (units_status, units) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/specialist/evm/units",
+        Some(json!({ "amount": "1.5", "unit": "ether" })),
+    )
+    .await;
+    assert_eq!(units_status, StatusCode::OK);
+    assert_eq!(units["wei"], "1500000000000000000");
+    assert_eq!(units["gwei"], "1500000000");
+
+    let (addr_status, addr) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/specialist/evm/address",
+        Some(json!({ "address": "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed" })),
+    )
+    .await;
+    assert_eq!(addr_status, StatusCode::OK);
+    assert_eq!(
+        addr["checksummed"],
+        "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"
+    );
+
+    let (kec_status, kec) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/specialist/evm/keccak",
+        Some(json!({ "input": "transfer(address,uint256)", "is_hex": false })),
+    )
+    .await;
+    assert_eq!(kec_status, StatusCode::OK);
+    assert_eq!(kec["selector_4byte"], "0xa9059cbb");
+
+    let calldata_hex = concat!(
+        "0xa9059cbb",
+        "0000000000000000000000005aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+        "0000000000000000000000000000000000000000000000000de0b6b3a7640000"
+    );
+    let (cd_status, cd) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/specialist/evm/calldata",
+        Some(json!({
+            "calldata": calldata_hex,
+            "signature": "transfer(address,uint256)"
+        })),
+    )
+    .await;
+    assert_eq!(cd_status, StatusCode::OK);
+    assert_eq!(cd["selector"], "0xa9059cbb");
+    assert_eq!(cd["signature_matches"], true);
+    assert_eq!(cd["word_count"], 2);
+    assert_eq!(cd["words"][1]["as_uint_dec"], "1000000000000000000");
+
+    // 3. GLB 3D Asset Inspector: valid binary GLB & spoof rejection
+    let glb_bytes = build_minimal_test_glb();
+    let b_glb = "----DevBoxGlbValid";
+    let glb_body = build_multipart_images_body(b_glb, &[], &[("triangle.glb", &glb_bytes)]);
+    let glb_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/specialist/glb/inspect")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b_glb}"),
+                )
+                .body(Body::from(glb_body))
+                .expect("glb req"),
+        )
+        .await
+        .expect("glb resp");
+    assert_eq!(glb_resp.status(), StatusCode::OK);
+    let glb_json: Value = serde_json::from_slice(
+        &glb_resp
+            .into_body()
+            .collect()
+            .await
+            .expect("glb bytes")
+            .to_bytes(),
+    )
+    .expect("glb json");
+    assert_eq!(glb_json["mesh_count"], 1);
+    assert_eq!(glb_json["total_vertices"], 3);
+    assert_eq!(glb_json["total_triangles"], 1);
+
+    let b_bad_glb = "----DevBoxGlbSpoof";
+    let bad_glb_body =
+        build_multipart_images_body(b_bad_glb, &[], &[("fake.glb", b"plain text not glb")]);
+    let bad_glb_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/specialist/glb/inspect")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b_bad_glb}"),
+                )
+                .body(Body::from(bad_glb_body))
+                .expect("bad glb req"),
+        )
+        .await
+        .expect("bad glb resp");
+    assert_eq!(bad_glb_resp.status(), StatusCode::BAD_REQUEST);
+
+    // 4. Local OCR: rejects spoofed image & CLI injection lang
+    let b_spoof_ocr = "----DevBoxOcrSpoof";
+    let spoof_ocr_body = build_multipart_images_body(
+        b_spoof_ocr,
+        &[("lang", "eng")],
+        &[("fake.png", b"not an image")],
+    );
+    let spoof_ocr_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/specialist/ocr")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b_spoof_ocr}"),
+                )
+                .body(Body::from(spoof_ocr_body))
+                .expect("spoof ocr req"),
+        )
+        .await
+        .expect("spoof ocr resp");
+    assert_eq!(spoof_ocr_resp.status(), StatusCode::BAD_REQUEST);
+
+    let png_bytes = build_test_png(32, 32);
+    let b_bad_lang = "----DevBoxOcrBadLang";
+    let bad_lang_body = build_multipart_images_body(
+        b_bad_lang,
+        &[("lang", "eng;rm")],
+        &[("scan.png", &png_bytes)],
+    );
+    let bad_lang_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/specialist/ocr")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b_bad_lang}"),
+                )
+                .body(Body::from(bad_lang_body))
+                .expect("bad lang req"),
+        )
+        .await
+        .expect("bad lang resp");
+    assert_eq!(bad_lang_resp.status(), StatusCode::BAD_REQUEST);
+
+    // 5. Markdown Q&A: opt-in AI disabled guard + mock OpenAI-compatible completion
+    let (disabled_qa_status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/specialist/markdown-qa",
+        Some(json!({
+            "markdown": "# DevBox Notes\n\n## Tasks\n- Ship Slice 5.4",
+            "mode": "summarize"
+        })),
+    )
+    .await;
+    assert_eq!(disabled_qa_status, StatusCode::BAD_REQUEST);
+
+    async fn mock_qa_handler() -> axum::Json<Value> {
+        axum::Json(json!({
+            "model": "mock-qa-model",
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "- Summary: Slice 5.4 ships EVM, GLB, OCR, and Markdown Q&A."
+                }
+            }]
+        }))
+    }
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock qa server");
+    let port = listener.local_addr().expect("addr").port();
+    let mock_task = tokio::spawn(async move {
+        let router = axum::Router::new().route("/v1/chat/completions", post(mock_qa_handler));
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let (cfg_status, _) = send_json(
+        &app,
+        Method::PUT,
+        "/api/settings/ai",
+        Some(json!({
+            "active_backend": "openai_compat",
+            "provider_preset": "custom",
+            "base_url": format!("http://127.0.0.1:{port}/v1"),
+            "model": "mock-qa-model"
+        })),
+    )
+    .await;
+    assert_eq!(cfg_status, StatusCode::OK);
+
+    let (qa_status, qa_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/specialist/markdown-qa",
+        Some(json!({
+            "markdown": "# DevBox Notes\n\n## Tasks\n- Ship Slice 5.4\n\n```rust\nfn main() {}\n```",
+            "mode": "summarize"
+        })),
+    )
+    .await;
+    assert_eq!(qa_status, StatusCode::OK);
+    assert_eq!(qa_body["stats"]["heading_count"], 2);
+    assert_eq!(qa_body["stats"]["code_block_count"], 1);
+    assert!(qa_body["answer"]
+        .as_str()
+        .unwrap_or("")
+        .contains("Slice 5.4"));
+
+    mock_task.abort();
+}
