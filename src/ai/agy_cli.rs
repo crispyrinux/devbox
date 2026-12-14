@@ -1,6 +1,7 @@
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
 use crate::error::AppError;
@@ -51,20 +52,15 @@ pub fn format_prompt_from_messages(messages: &[AiMessage]) -> Result<String, App
     Ok(parts.join("\n\n"))
 }
 
-pub async fn run_headless_prompt(
-    cfg: &AgyCliConfig,
-    req: &AiRequest,
-) -> Result<AiResponse, AppError> {
-    let prompt = format_prompt_from_messages(&req.messages)?;
+pub fn build_agy_print_args(cfg: &AgyCliConfig, prompt: &str) -> Vec<String> {
     let timeout_secs = cfg.timeout_secs.clamp(5, 180);
-
-    let mut cmd = Command::new(&cfg.binary);
-    cmd.arg("--print")
-        .arg("--output-format")
-        .arg("text")
-        .arg("--disable-slash-commands")
-        .arg("--print-timeout")
-        .arg(format!("{timeout_secs}s"));
+    let mut args = vec![
+        "--output-format".to_string(),
+        "text".to_string(),
+        "--disable-slash-commands".to_string(),
+        "--print-timeout".to_string(),
+        format!("{timeout_secs}s"),
+    ];
 
     if let Some(model) = cfg
         .model
@@ -72,41 +68,143 @@ pub async fn run_headless_prompt(
         .map(str::trim)
         .filter(|m| !m.is_empty())
     {
-        cmd.arg("--model").arg(model);
+        args.push("--model".to_string());
+        args.push(model.to_string());
     }
 
-    cmd.arg("--")
-        .arg(prompt)
+    args.push(format!("--print={prompt}"));
+    args
+}
+
+fn is_auth_prompt(text: &str) -> bool {
+    text.contains("Authentication required.")
+        && (text.contains("accounts.google.com/o/oauth2/auth")
+            || text.contains("Waiting for authentication"))
+}
+
+pub async fn run_headless_prompt(
+    cfg: &AgyCliConfig,
+    req: &AiRequest,
+) -> Result<AiResponse, AppError> {
+    let prompt = format_prompt_from_messages(&req.messages)?;
+    let timeout_secs = cfg.timeout_secs.clamp(5, 180);
+    let args = build_agy_print_args(cfg, &prompt);
+
+    let started = Instant::now();
+    let mut child = Command::new(&cfg.binary)
+        .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true);
-
-    let started = Instant::now();
-    let child_future = cmd.output();
-    let output = tokio::time::timeout(Duration::from_secs(timeout_secs + 5), child_future)
-        .await
-        .map_err(|_| {
-            AppError::External(format!("Antigravity CLI timed out after {timeout_secs}s"))
-        })?
+        .kill_on_drop(true)
+        .spawn()
         .map_err(|err| AppError::External(format!("failed to launch '{}': {err}", cfg.binary)))?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let detail = if !stderr.trim().is_empty() {
-            stderr.trim().chars().take(240).collect::<String>()
-        } else if !stdout.trim().is_empty() {
-            stdout.trim().chars().take(240).collect::<String>()
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| AppError::Internal("agy stdout pipe missing".to_string()))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| AppError::Internal("agy stderr pipe missing".to_string()))?;
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs + 5);
+    let mut stdout_lines = BufReader::new(stdout).lines();
+    let mut stderr_lines = BufReader::new(stderr).lines();
+    let mut stdout_acc = String::new();
+    let mut stderr_acc = String::new();
+    let mut stdout_done = false;
+    let mut stderr_done = false;
+    let mut needs_login = false;
+
+    while !(stdout_done && stderr_done) {
+        tokio::select! {
+            _ = tokio::time::sleep_until(deadline) => {
+                let _ = child.kill().await;
+                return Err(AppError::External(format!(
+                    "Antigravity CLI timed out after {timeout_secs}s"
+                )));
+            }
+            res = stdout_lines.next_line(), if !stdout_done => {
+                match res {
+                    Ok(Some(line)) => {
+                        if !stdout_acc.is_empty() {
+                            stdout_acc.push('\n');
+                        }
+                        stdout_acc.push_str(&line);
+                        if is_auth_prompt(&stdout_acc) {
+                            needs_login = true;
+                            let _ = child.kill().await;
+                            break;
+                        }
+                    }
+                    Ok(None) => stdout_done = true,
+                    Err(err) => {
+                        let _ = child.kill().await;
+                        return Err(AppError::External(format!(
+                            "failed reading Antigravity CLI stdout: {err}"
+                        )));
+                    }
+                }
+            }
+            res = stderr_lines.next_line(), if !stderr_done => {
+                match res {
+                    Ok(Some(line)) => {
+                        if stderr_acc.len() < 16 * 1024 {
+                            if !stderr_acc.is_empty() {
+                                stderr_acc.push('\n');
+                            }
+                            stderr_acc.push_str(&line);
+                        }
+                        if is_auth_prompt(&stderr_acc) {
+                            needs_login = true;
+                            let _ = child.kill().await;
+                            break;
+                        }
+                    }
+                    Ok(None) => stderr_done = true,
+                    Err(err) => {
+                        let _ = child.kill().await;
+                        return Err(AppError::External(format!(
+                            "failed reading Antigravity CLI stderr: {err}"
+                        )));
+                    }
+                }
+            }
+        }
+    }
+
+    let status = child
+        .wait()
+        .await
+        .map_err(|err| AppError::External(format!("failed waiting for '{}': {err}", cfg.binary)))?;
+
+    if needs_login
+        || stdout_acc.contains("Authentication required.")
+        || stderr_acc.contains("Authentication required.")
+        || stderr_acc.contains("Please sign in to view available models")
+    {
+        return Err(AppError::External(
+            "Antigravity CLI is not signed in. Open a terminal and run 'agy' once to sign in with your Google account, then retry."
+                .to_string(),
+        ));
+    }
+
+    if !status.success() {
+        let detail = if !stderr_acc.trim().is_empty() {
+            stderr_acc.trim().chars().take(240).collect::<String>()
+        } else if !stdout_acc.trim().is_empty() {
+            stdout_acc.trim().chars().take(240).collect::<String>()
         } else {
-            format!("exit status {}", output.status)
+            format!("exit status {status}")
         };
         return Err(AppError::External(format!(
             "Antigravity CLI failed: {detail}"
         )));
     }
 
-    let content = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let content = stdout_acc.trim().to_string();
     if content.is_empty() {
         return Err(AppError::External(
             "Antigravity CLI returned an empty response".to_string(),
@@ -151,6 +249,12 @@ mod tests {
             model: Some("gemini-2.5-flash".to_string()),
             timeout_secs: 10,
         };
+        let args = build_agy_print_args(&cfg, &prompt);
+        assert_eq!(args[0], "--output-format");
+        assert_eq!(args[1], "text");
+        assert!(args.iter().any(|a| a.starts_with("--print=")));
+        assert!(!args.iter().any(|a| a == "--print"));
+
         let req = AiRequest {
             messages: vec![AiMessage {
                 role: AiRole::User,
