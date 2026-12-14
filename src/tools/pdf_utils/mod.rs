@@ -18,4 +18,5 @@ pub fn upload_router() -> Router<AppState> {
         .route("/rotate", post(handlers::rotate_handler))
         .route("/watermark", post(handlers::watermark_handler))
         .route("/compress", post(handlers::compress_handler))
+        .route("/organize", post(handlers::organize_handler))
 }

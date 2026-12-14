@@ -3,6 +3,7 @@ import {
   fetchSystemStatus,
   fetchToolsCatalog,
   triggerTempCleanup,
+  updateAppPreferences,
   updateCliPath,
 } from "../../lib/api";
 import type {
@@ -11,6 +12,7 @@ import type {
   ToolMeta,
 } from "../../lib/types";
 import { CliStatusTable } from "./CliStatusTable";
+import { PreferencesPanel } from "./PreferencesPanel";
 import { ToolRegistryList } from "./ToolRegistryList";
 
 interface SystemPageProps {
@@ -178,6 +180,16 @@ export function SystemPage({ onOpenTool }: SystemPageProps) {
           </p>
         )}
       </section>
+
+      <PreferencesPanel
+        preferences={status.preferences}
+        onSave={async (next) => {
+          const updated = await updateAppPreferences(next);
+          setStatus((prev) =>
+            prev ? { ...prev, preferences: updated } : prev
+          );
+        }}
+      />
 
       <CliStatusTable
         clis={status.cli_tools}

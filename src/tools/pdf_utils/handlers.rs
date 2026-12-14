@@ -9,12 +9,13 @@ use serde::Deserialize;
 
 use crate::error::AppError;
 use crate::state::AppState;
+use crate::system::preferences::get_preferences;
 use crate::upload::validate_magic_bytes;
 
 use super::ops::{
-    compress_pdf, inspect_pdf, merge_pdfs, resolve_pdf_download, rotate_pdf, save_pdf_output,
-    split_pdf, watermark_pdf, PdfInspectResponse, PdfToolResponse, WatermarkPosition,
-    MAX_MERGE_FILES, MAX_PDF_UTILS_UPLOAD_BYTES,
+    compress_pdf, inspect_pdf, merge_pdfs, organize_pdf, resolve_pdf_download, rotate_pdf,
+    save_pdf_output, split_pdf, watermark_pdf, OrganizePageSpec, PdfInspectResponse,
+    PdfToolResponse, WatermarkPosition,
 };
 
 #[derive(Debug, Deserialize)]
@@ -31,6 +32,7 @@ struct ParsedPdfMultipart {
 async fn parse_pdf_multipart(
     mut multipart: Multipart,
     max_files: usize,
+    max_total_bytes: usize,
 ) -> Result<ParsedPdfMultipart, AppError> {
     let mut fields = HashMap::new();
     let mut files = Vec::new();
@@ -45,7 +47,7 @@ async fn parse_pdf_multipart(
         if name == "file" || name == "files" || field.file_name().is_some() {
             if files.len() >= max_files {
                 return Err(AppError::Validation(format!(
-                    "Upload at most {max_files} PDF file(s) for this operation."
+                    "Upload at most {max_files} PDF file(s) for this operation (adjustable in System & Tools -> Configure)."
                 )));
             }
             let filename = field
@@ -56,10 +58,10 @@ async fn parse_pdf_multipart(
                 AppError::Validation(format!("Failed reading uploaded file '{filename}': {err}"))
             })?;
             total_bytes = total_bytes.saturating_add(bytes.len());
-            if total_bytes > MAX_PDF_UTILS_UPLOAD_BYTES {
+            if total_bytes > max_total_bytes {
                 return Err(AppError::Validation(format!(
-                    "Total PDF upload exceeds {} MiB limit.",
-                    MAX_PDF_UTILS_UPLOAD_BYTES / (1024 * 1024)
+                    "Total PDF upload exceeds {} MiB limit (adjustable in System & Tools -> Configure).",
+                    max_total_bytes / (1024 * 1024)
                 )));
             }
             let raw = bytes.to_vec();
@@ -119,8 +121,12 @@ fn build_tool_response(
     }
 }
 
-pub async fn inspect_handler(multipart: Multipart) -> Result<Json<PdfInspectResponse>, AppError> {
-    let parsed = parse_pdf_multipart(multipart, 1).await?;
+pub async fn inspect_handler(
+    State(state): State<AppState>,
+    multipart: Multipart,
+) -> Result<Json<PdfInspectResponse>, AppError> {
+    let prefs = get_preferences(&state.db).await?;
+    let parsed = parse_pdf_multipart(multipart, 1, prefs.max_pdf_upload_bytes()).await?;
     let (filename, bytes) = parsed
         .files
         .into_iter()
@@ -138,7 +144,13 @@ pub async fn merge_handler(
     State(state): State<AppState>,
     multipart: Multipart,
 ) -> Result<Json<PdfToolResponse>, AppError> {
-    let parsed = parse_pdf_multipart(multipart, MAX_MERGE_FILES).await?;
+    let prefs = get_preferences(&state.db).await?;
+    let parsed = parse_pdf_multipart(
+        multipart,
+        prefs.max_pdf_merge_files as usize,
+        prefs.max_pdf_upload_bytes(),
+    )
+    .await?;
     if parsed.files.len() < 2 {
         return Err(AppError::Validation(
             "Upload at least 2 PDF files to merge.".to_string(),
@@ -174,7 +186,8 @@ pub async fn split_handler(
     State(state): State<AppState>,
     multipart: Multipart,
 ) -> Result<Json<PdfToolResponse>, AppError> {
-    let parsed = parse_pdf_multipart(multipart, 1).await?;
+    let prefs = get_preferences(&state.db).await?;
+    let parsed = parse_pdf_multipart(multipart, 1, prefs.max_pdf_upload_bytes()).await?;
     let ranges = parsed
         .fields
         .get("ranges")
@@ -213,7 +226,8 @@ pub async fn rotate_handler(
     State(state): State<AppState>,
     multipart: Multipart,
 ) -> Result<Json<PdfToolResponse>, AppError> {
-    let parsed = parse_pdf_multipart(multipart, 1).await?;
+    let prefs = get_preferences(&state.db).await?;
+    let parsed = parse_pdf_multipart(multipart, 1, prefs.max_pdf_upload_bytes()).await?;
     let angle: i64 = parsed
         .fields
         .get("angle")
@@ -255,7 +269,8 @@ pub async fn watermark_handler(
     State(state): State<AppState>,
     multipart: Multipart,
 ) -> Result<Json<PdfToolResponse>, AppError> {
-    let parsed = parse_pdf_multipart(multipart, 1).await?;
+    let prefs = get_preferences(&state.db).await?;
+    let parsed = parse_pdf_multipart(multipart, 1, prefs.max_pdf_upload_bytes()).await?;
     let text = parsed.fields.get("text").cloned().unwrap_or_default();
     let font_size: u16 = parsed
         .fields
@@ -306,7 +321,8 @@ pub async fn compress_handler(
     State(state): State<AppState>,
     multipart: Multipart,
 ) -> Result<Json<PdfToolResponse>, AppError> {
-    let parsed = parse_pdf_multipart(multipart, 1).await?;
+    let prefs = get_preferences(&state.db).await?;
+    let parsed = parse_pdf_multipart(multipart, 1, prefs.max_pdf_upload_bytes()).await?;
     let input_bytes = parsed.total_bytes;
     let (orig_name, bytes) = parsed
         .files
@@ -332,6 +348,55 @@ pub async fn compress_handler(
         out_len,
         page_count,
         true,
+    )))
+}
+
+pub async fn organize_handler(
+    State(state): State<AppState>,
+    multipart: Multipart,
+) -> Result<Json<PdfToolResponse>, AppError> {
+    let prefs = get_preferences(&state.db).await?;
+    let parsed = parse_pdf_multipart(multipart, 1, prefs.max_pdf_upload_bytes()).await?;
+    let plan_raw = parsed
+        .fields
+        .get("plan")
+        .map(String::as_str)
+        .unwrap_or("")
+        .trim();
+    if plan_raw.is_empty() {
+        return Err(AppError::Validation(
+            "Missing page organization plan JSON.".to_string(),
+        ));
+    }
+    let plan: Vec<OrganizePageSpec> = serde_json::from_str(plan_raw).map_err(|err| {
+        AppError::Validation(format!("Invalid page organization plan JSON: {err}"))
+    })?;
+
+    let input_bytes = parsed.total_bytes;
+    let (orig_name, bytes) = parsed
+        .files
+        .into_iter()
+        .next()
+        .ok_or_else(|| AppError::Validation("Upload a PDF file to organize.".to_string()))?;
+    let temp_dir = state.temp.root().to_path_buf();
+
+    let (id, filename, out_len, page_count) = tokio::task::spawn_blocking(move || {
+        let (org_bytes, page_count) = organize_pdf(&bytes, &plan)?;
+        let out_len = org_bytes.len();
+        let (id, filename) = save_pdf_output(&temp_dir, &orig_name, "organized", &org_bytes)?;
+        Ok::<_, AppError>((id, filename, out_len, page_count))
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("PDF organize worker panicked: {err}")))??;
+
+    Ok(Json(build_tool_response(
+        "organize",
+        id,
+        filename,
+        input_bytes,
+        out_len,
+        page_count,
+        false,
     )))
 }
 

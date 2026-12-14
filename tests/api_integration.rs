@@ -3208,3 +3208,121 @@ async fn system_cli_path_overrides_validate_persist_and_reset() {
         .expect("yt-dlp entry");
     assert!(yt_reset["custom_path"].is_null());
 }
+
+#[tokio::test]
+async fn system_preferences_and_pdf_organize_endpoint_work() {
+    let (app, _tmp) = setup_test_app().await;
+
+    // 1. Fetch & update preferences
+    let (get_status, prefs) = send_json(&app, Method::GET, "/api/system/preferences", None).await;
+    assert_eq!(get_status, StatusCode::OK);
+    assert_eq!(prefs["max_pdf_upload_mb"], 250);
+    assert_eq!(prefs["max_image_upload_mb"], 250);
+
+    let (put_status, updated) = send_json(
+        &app,
+        Method::PUT,
+        "/api/system/preferences",
+        Some(json!({
+            "max_pdf_upload_mb": 512,
+            "max_pdf_merge_files": 30,
+            "max_image_upload_mb": 400,
+            "max_image_batch_files": 75,
+            "image_parallel_chunk": 6
+        })),
+    )
+    .await;
+    assert_eq!(put_status, StatusCode::OK);
+    assert_eq!(updated["max_pdf_upload_mb"], 512);
+    assert_eq!(updated["image_parallel_chunk"], 6);
+
+    let (bad_pref, _) = send_json(
+        &app,
+        Method::PUT,
+        "/api/system/preferences",
+        Some(json!({ "max_pdf_upload_mb": 5000 })),
+    )
+    .await;
+    assert_eq!(bad_pref, StatusCode::BAD_REQUEST);
+
+    // 2. Build a 2-page PDF via merge, then organize (reverse + rotate + duplicate)
+    let p1 = build_minimal_test_pdf("First Organize Page");
+    let p2 = build_minimal_test_pdf("Second Organize Page");
+    let b_merge = "----DevBoxOrgMerge";
+    let merge_body = build_multipart_images_body(b_merge, &[], &[("a.pdf", &p1), ("b.pdf", &p2)]);
+    let merge_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/pdf/merge")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b_merge}"),
+                )
+                .body(Body::from(merge_body))
+                .expect("merge req"),
+        )
+        .await
+        .expect("merge resp");
+    assert_eq!(merge_resp.status(), StatusCode::OK);
+    let merge_json: Value = serde_json::from_slice(
+        &merge_resp
+            .into_body()
+            .collect()
+            .await
+            .expect("merge bytes")
+            .to_bytes(),
+    )
+    .expect("merge json");
+    let merged_url = merge_json["download_url"].as_str().expect("download_url");
+    let dl_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(merged_url)
+                .body(Body::empty())
+                .expect("dl req"),
+        )
+        .await
+        .expect("dl resp");
+    let merged_pdf = dl_resp
+        .into_body()
+        .collect()
+        .await
+        .expect("merged pdf bytes")
+        .to_bytes();
+
+    let b_org = "----DevBoxPdfOrg";
+    let plan_json = r#"[{"page":2,"rotate":90},{"page":1,"rotate":0},{"page":2,"rotate":180}]"#;
+    let org_body =
+        build_multipart_images_body(b_org, &[("plan", plan_json)], &[("deck.pdf", &merged_pdf)]);
+    let org_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/pdf/organize")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b_org}"),
+                )
+                .body(Body::from(org_body))
+                .expect("org req"),
+        )
+        .await
+        .expect("org resp");
+    assert_eq!(org_resp.status(), StatusCode::OK);
+    let org_json: Value = serde_json::from_slice(
+        &org_resp
+            .into_body()
+            .collect()
+            .await
+            .expect("org bytes")
+            .to_bytes(),
+    )
+    .expect("org json");
+    assert_eq!(org_json["operation"], "organize");
+    assert_eq!(org_json["page_count"], 3);
+}

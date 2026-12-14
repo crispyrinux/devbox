@@ -10,11 +10,12 @@ use uuid::Uuid;
 
 use crate::error::AppError;
 use crate::state::AppState;
+use crate::system::preferences::get_preferences;
 use crate::upload::validate_magic_bytes;
 
 use super::process::{
-    process_batch_sync, InputImage, OutputImageFormat, ProcessOptions, ProcessedItemReport,
-    ALLOWED_IMAGE_MIMES, MAX_BATCH_FILES, MAX_BATCH_TOTAL_BYTES,
+    process_batch_with_limits, InputImage, OutputImageFormat, ProcessOptions, ProcessedItemReport,
+    ALLOWED_IMAGE_MIMES,
 };
 
 #[derive(Debug, Serialize)]
@@ -40,6 +41,11 @@ pub async fn process_images(
     State(state): State<AppState>,
     mut multipart: Multipart,
 ) -> Result<Json<BatchProcessResponse>, AppError> {
+    let prefs = get_preferences(&state.db).await?;
+    let max_files = prefs.max_image_batch_files as usize;
+    let max_total_bytes = prefs.max_image_upload_bytes();
+    let parallel_chunk = prefs.image_parallel_chunk as usize;
+
     let mut format = OutputImageFormat::Webp;
     let mut quality: u8 = 85;
     let mut max_width: Option<u32> = None;
@@ -56,9 +62,9 @@ pub async fn process_images(
         let has_filename = field.file_name().is_some();
 
         if field_name == "files" || field_name == "file" || has_filename {
-            if inputs.len() >= MAX_BATCH_FILES {
+            if inputs.len() >= max_files {
                 return Err(AppError::Validation(format!(
-                    "batch exceeds maximum of {MAX_BATCH_FILES} images"
+                    "batch exceeds maximum of {max_files} images (adjustable in System & Tools -> Configure)"
                 )));
             }
 
@@ -78,10 +84,10 @@ pub async fn process_images(
             }
 
             total_bytes = total_bytes.saturating_add(bytes.len());
-            if total_bytes > MAX_BATCH_TOTAL_BYTES {
+            if total_bytes > max_total_bytes {
                 return Err(AppError::Validation(format!(
-                    "batch exceeds maximum total size of {} MiB",
-                    MAX_BATCH_TOTAL_BYTES / (1024 * 1024)
+                    "batch exceeds maximum total size of {} MiB (adjustable in System & Tools -> Configure)",
+                    max_total_bytes / (1024 * 1024)
                 )));
             }
 
@@ -138,9 +144,11 @@ pub async fn process_images(
         ));
     }
 
-    let artifact = tokio::task::spawn_blocking(move || process_batch_sync(&inputs, options))
-        .await
-        .map_err(|err| AppError::Internal(format!("image processing worker panicked: {err}")))??;
+    let artifact = tokio::task::spawn_blocking(move || {
+        process_batch_with_limits(&inputs, options, max_files, max_total_bytes, parallel_chunk)
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("image processing worker panicked: {err}")))??;
 
     let scoped_dir = state.temp.create_scoped_dir().await?;
     let batch_id = scoped_dir

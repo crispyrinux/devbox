@@ -1,10 +1,14 @@
-import { useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { StatusTag } from "../../components/StatusTag";
-import { processImagesBatch } from "../../lib/api";
-import type { BatchImagesResponse, OutputImageFormat } from "../../lib/types";
+import { fetchAppPreferences, processImagesBatch } from "../../lib/api";
+import type {
+  AppPreferences,
+  BatchImagesResponse,
+  OutputImageFormat,
+} from "../../lib/types";
 
-const MAX_FILES = 20;
-const MAX_TOTAL_BYTES = 50 * 1024 * 1024;
+const DEFAULT_MAX_FILES = 50;
+const DEFAULT_MAX_MB = 250;
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -29,9 +33,29 @@ export function ImageToolsPage() {
   const [quality, setQuality] = useState<number>(85);
   const [maxWidthInput, setMaxWidthInput] = useState<string>("");
   const [maxHeightInput, setMaxHeightInput] = useState<string>("");
+  const [prefs, setPrefs] = useState<AppPreferences | null>(null);
+  const [dropActive, setDropActive] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<BatchImagesResponse | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetchAppPreferences()
+      .then((res) => {
+        if (active) setPrefs(res);
+      })
+      .catch(() => {
+        // Fall back to defaults
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const maxFiles = prefs?.max_image_batch_files ?? DEFAULT_MAX_FILES;
+  const maxMb = prefs?.max_image_upload_mb ?? DEFAULT_MAX_MB;
+  const maxTotalBytes = maxMb * 1024 * 1024;
 
   const totalSelectedBytes = selectedFiles.reduce((acc, f) => acc + f.size, 0);
 
@@ -56,12 +80,16 @@ export function ImageToolsPage() {
       setError("Select at least one PNG, JPEG, or WebP image before processing.");
       return;
     }
-    if (selectedFiles.length > MAX_FILES) {
-      setError(`You selected ${selectedFiles.length} files. Maximum per batch is ${MAX_FILES}.`);
+    if (selectedFiles.length > maxFiles) {
+      setError(
+        `You selected ${selectedFiles.length} files. Current maximum per batch is ${maxFiles} (adjustable in System & Tools -> Configure).`
+      );
       return;
     }
-    if (totalSelectedBytes > MAX_TOTAL_BYTES) {
-      setError("Total batch size exceeds the 50 MiB limit.");
+    if (totalSelectedBytes > maxTotalBytes) {
+      setError(
+        `Total batch size exceeds the ${maxMb} MiB limit (adjustable in System & Tools -> Configure).`
+      );
       return;
     }
 
@@ -120,10 +148,30 @@ export function ImageToolsPage() {
 
       <form onSubmit={handleSubmit} className="wb-panel p-4 sm:p-5 space-y-4" noValidate>
         <div
-          className="rounded-[4px] border p-3.5 space-y-3"
+          onDragOver={(e) => {
+            e.preventDefault();
+            if (!dropActive) setDropActive(true);
+          }}
+          onDragLeave={() => setDropActive(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDropActive(false);
+            const dropped = Array.from(e.dataTransfer.files).filter((f) =>
+              ["image/png", "image/jpeg", "image/webp"].includes(f.type) ||
+              /\.(png|jpe?g|webp)$/i.test(f.name)
+            );
+            if (dropped.length > 0) {
+              setSelectedFiles((prev) => [...prev, ...dropped]);
+              setError(null);
+            }
+          }}
+          className="rounded-[4px] border p-3.5 space-y-3 transition-[border-color]"
           style={{
             backgroundColor: "var(--bg-elevated)",
-            borderColor: "var(--border-default)",
+            borderColor: dropActive
+              ? "var(--accent-primary)"
+              : "var(--border-default)",
+            outline: dropActive ? "2px dashed var(--accent-primary)" : undefined,
           }}
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -132,7 +180,7 @@ export function ImageToolsPage() {
               className="text-xs font-medium"
               style={{ color: "var(--text-secondary)" }}
             >
-              Image files (max 20 files, 50 MiB total, PNG/JPEG/WebP)
+              Drop or select image files (max {maxFiles} files, {maxMb} MiB total, PNG/JPEG/WebP)
             </label>
             {selectedFiles.length > 0 && (
               <button

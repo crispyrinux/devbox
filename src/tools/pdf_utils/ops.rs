@@ -56,6 +56,13 @@ pub struct PdfInspectResponse {
     pub pages: Vec<PdfPageInfo>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct OrganizePageSpec {
+    pub page: u32,
+    #[serde(default)]
+    pub rotate: i64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct PdfToolResponse {
     pub operation: String,
@@ -399,6 +406,128 @@ pub fn rotate_pdf(
     let mut out = Vec::new();
     doc.save_to(&mut out)
         .map_err(|err| AppError::Internal(format!("Failed saving rotated PDF: {err}")))?;
+    Ok((out, final_count))
+}
+
+pub fn organize_pdf(bytes: &[u8], plan: &[OrganizePageSpec]) -> Result<(Vec<u8>, usize), AppError> {
+    if plan.is_empty() {
+        return Err(AppError::Validation(
+            "Keep at least one page in the organized PDF.".to_string(),
+        ));
+    }
+    if plan.len() > 2000 {
+        return Err(AppError::Validation(
+            "Organized PDF exceeds maximum of 2000 pages.".to_string(),
+        ));
+    }
+
+    let doc = Document::load_mem(bytes)
+        .map_err(|err| AppError::Validation(format!("Failed to parse PDF: {err}")))?;
+
+    let pages_map = doc.get_pages();
+    let total_pages = pages_map.len() as u32;
+    if total_pages == 0 {
+        return Err(AppError::Validation(
+            "PDF contains no pages to organize.".to_string(),
+        ));
+    }
+
+    // Validate all requested pages and rotation deltas upfront
+    let mut resolved_specs: Vec<(ObjectId, i64)> = Vec::with_capacity(plan.len());
+    for item in plan {
+        if item.page == 0 || item.page > total_pages {
+            return Err(AppError::Validation(format!(
+                "Requested page {} is out of bounds (valid pages: 1..={total_pages}).",
+                item.page
+            )));
+        }
+        let delta = match item.rotate.rem_euclid(360) {
+            0 => 0,
+            90 => 90,
+            180 => 180,
+            270 => 270,
+            _ => {
+                return Err(AppError::Validation(format!(
+                    "Invalid page rotation {} (expected multiple of 90).",
+                    item.rotate
+                )));
+            }
+        };
+        let page_id = *pages_map.get(&item.page).ok_or_else(|| {
+            AppError::Validation(format!("Page {} was not found in PDF.", item.page))
+        })?;
+        resolved_specs.push((page_id, delta));
+    }
+
+    let mut max_id = doc.max_id.saturating_add(1);
+    let pages_id = (max_id, 0);
+    max_id = max_id.saturating_add(1);
+    let catalog_id = (max_id, 0);
+    max_id = max_id.saturating_add(1);
+
+    let mut organized = Document::with_version(doc.version.clone());
+
+    for (&obj_id, obj) in &doc.objects {
+        let skip = matches!(
+            obj.type_name().ok(),
+            Some("Catalog" | "Pages" | "Page" | "Outlines" | "Outline")
+        );
+        if !skip {
+            organized.objects.insert(obj_id, obj.clone());
+        }
+    }
+
+    // Build ordered (and optionally duplicated/rotated) Page dictionaries
+    let mut kids: Vec<Object> = Vec::with_capacity(resolved_specs.len());
+    for (src_page_id, delta) in resolved_specs {
+        let mut page_obj = doc
+            .get_object(src_page_id)
+            .map_err(|err| AppError::Validation(format!("Missing PDF page object: {err}")))?
+            .to_owned();
+
+        let new_page_id = (max_id, 0);
+        max_id = max_id.saturating_add(1);
+
+        if let Ok(dict) = page_obj.as_dict_mut() {
+            dict.set("Parent", pages_id);
+            if delta != 0 {
+                let current = dict
+                    .get(b"Rotate")
+                    .ok()
+                    .and_then(|o| o.as_i64().ok())
+                    .unwrap_or(0);
+                dict.set("Rotate", (current + delta).rem_euclid(360));
+            }
+        }
+        organized.objects.insert(new_page_id, page_obj);
+        kids.push(Object::Reference(new_page_id));
+    }
+
+    let final_count = kids.len();
+    organized.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => kids,
+            "Count" => final_count as i64,
+        }),
+    );
+    organized.objects.insert(
+        catalog_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        }),
+    );
+    organized.trailer.set("Root", catalog_id);
+    organized.max_id = max_id;
+    organized.prune_objects();
+    organized.renumber_objects();
+
+    let mut out = Vec::new();
+    organized
+        .save_to(&mut out)
+        .map_err(|err| AppError::Internal(format!("Failed saving organized PDF: {err}")))?;
     Ok((out, final_count))
 }
 
@@ -807,5 +936,24 @@ mod tests {
         let (comp_bytes, comp_pages) = compress_pdf(&wm_bytes).expect("compress");
         assert_eq!(comp_pages, 3);
         assert!(comp_bytes.starts_with(b"%PDF-"));
+
+        // Organize: reorder [3, 1, 1] with independent per-page rotation
+        let plan = vec![
+            OrganizePageSpec {
+                page: 3,
+                rotate: 90,
+            },
+            OrganizePageSpec { page: 1, rotate: 0 },
+            OrganizePageSpec {
+                page: 1,
+                rotate: 180,
+            },
+        ];
+        let (org_bytes, org_pages) = organize_pdf(&split_bytes, &plan).expect("organize");
+        assert_eq!(org_pages, 3);
+        let org_info = inspect_pdf("org.pdf", &org_bytes).expect("inspect org");
+        assert_eq!(org_info.pages[0].rotation, 90);
+        assert_eq!(org_info.pages[1].rotation, 0);
+        assert_eq!(org_info.pages[2].rotation, 180);
     }
 }

@@ -161,31 +161,46 @@ pub fn process_batch_sync(
     inputs: &[InputImage],
     options: ProcessOptions,
 ) -> Result<ProcessedArtifact, AppError> {
+    process_batch_with_limits(inputs, options, MAX_BATCH_FILES, MAX_BATCH_TOTAL_BYTES, 4)
+}
+
+pub fn process_batch_with_limits(
+    inputs: &[InputImage],
+    options: ProcessOptions,
+    max_files: usize,
+    max_total_bytes: usize,
+    parallel_chunk: usize,
+) -> Result<ProcessedArtifact, AppError> {
     options.validate()?;
     if inputs.is_empty() {
         return Err(AppError::Validation(
             "at least one image file is required".to_string(),
         ));
     }
-    if inputs.len() > MAX_BATCH_FILES {
+    if inputs.len() > max_files {
         return Err(AppError::Validation(format!(
-            "batch exceeds maximum of {MAX_BATCH_FILES} images"
+            "batch exceeds maximum of {max_files} images"
         )));
     }
 
     let total_bytes: usize = inputs.iter().map(|item| item.bytes.len()).sum();
-    if total_bytes > MAX_BATCH_TOTAL_BYTES {
+    if total_bytes > max_total_bytes {
         return Err(AppError::Validation(format!(
             "batch exceeds maximum total size of {} MiB",
-            MAX_BATCH_TOTAL_BYTES / (1024 * 1024)
+            max_total_bytes / (1024 * 1024)
         )));
     }
 
-    // Rayon processes each decode -> resize -> fresh encode pipeline concurrently across CPU cores.
-    let mut processed: Vec<SingleOutput> = inputs
-        .par_iter()
-        .map(|input| process_single(input, options))
-        .collect::<Result<Vec<_>, _>>()?;
+    // Bounded parallel chunks cap simultaneous decoded RGBA bitmaps in RAM on large photo batches.
+    let chunk_size = parallel_chunk.clamp(1, 16);
+    let mut processed: Vec<SingleOutput> = Vec::with_capacity(inputs.len());
+    for chunk in inputs.chunks(chunk_size) {
+        let mut chunk_out: Vec<SingleOutput> = chunk
+            .par_iter()
+            .map(|input| process_single(input, options))
+            .collect::<Result<Vec<_>, _>>()?;
+        processed.append(&mut chunk_out);
+    }
 
     deduplicate_output_names(&mut processed);
 

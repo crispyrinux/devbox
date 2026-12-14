@@ -49,7 +49,14 @@ pub async fn serve_embedded_ui(uri: Uri) -> Response<Body> {
 }
 
 fn asset_response(path: &str, bytes: Vec<u8>) -> Response<Body> {
-    let mime = mime_guess::from_path(path).first_or_octet_stream();
+    let content_type = if path.ends_with(".mjs") || path.ends_with(".js") {
+        "text/javascript; charset=utf-8".to_string()
+    } else {
+        mime_guess::from_path(path)
+            .first_or_octet_stream()
+            .as_ref()
+            .to_string()
+    };
     let cache_control = if path.starts_with("assets/") {
         "public, max-age=31536000, immutable"
     } else {
@@ -58,7 +65,7 @@ fn asset_response(path: &str, bytes: Vec<u8>) -> Response<Body> {
 
     Response::builder()
         .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, mime.as_ref())
+        .header(header::CONTENT_TYPE, content_type)
         .header(header::CACHE_CONTROL, cache_control)
         .body(Body::from(bytes))
         .unwrap_or_else(|_| Response::new(Body::empty()))

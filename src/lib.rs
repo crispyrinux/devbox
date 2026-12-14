@@ -21,7 +21,7 @@ use tower_http::trace::TraceLayer;
 use crate::state::AppState;
 
 const MAX_JSON_BODY_BYTES: usize = 2 * 1024 * 1024;
-const MAX_UPLOAD_BODY_BYTES: usize = 100 * 1024 * 1024;
+const MAX_UPLOAD_BODY_BYTES: usize = 1024 * 1024 * 1024;
 
 pub fn build_router(state: AppState) -> Router {
     let json_api = Router::new()

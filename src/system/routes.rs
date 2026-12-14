@@ -7,6 +7,9 @@ use crate::error::AppError;
 use crate::jobs::repo::count_active_jobs;
 use crate::state::AppState;
 use crate::system::cli_paths::{delete_override, set_override};
+use crate::system::preferences::{
+    get_preferences, save_preferences, AppPreferences, UpdatePreferencesRequest,
+};
 use crate::system::probe::{probe_all_clis, CliProbeResult};
 use crate::temp_manager::{CleanupReport, TempStats};
 use crate::tools::discovery_inbox::repo::count_total_items;
@@ -25,6 +28,7 @@ pub struct SystemStatusResponse {
     pub temp: TempStats,
     pub inbox_count: i64,
     pub active_jobs_count: i64,
+    pub preferences: AppPreferences,
 }
 
 #[derive(Deserialize)]
@@ -45,6 +49,10 @@ pub fn router() -> Router<AppState> {
         .route("/health", get(health))
         .route("/system/status", get(system_status))
         .route("/system/cli-paths", put(update_cli_path))
+        .route(
+            "/system/preferences",
+            get(fetch_preferences).put(update_preferences),
+        )
         .route("/system/temp/cleanup", post(cleanup_temp))
 }
 
@@ -59,11 +67,12 @@ async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
 async fn system_status(
     State(state): State<AppState>,
 ) -> Result<Json<SystemStatusResponse>, AppError> {
-    let (cli_tools, temp, inbox_count, active_jobs_count) = tokio::try_join!(
+    let (cli_tools, temp, inbox_count, active_jobs_count, preferences) = tokio::try_join!(
         async { Ok::<_, AppError>(probe_all_clis(&state.db).await) },
         state.temp.stats(),
         count_total_items(&state.db),
         count_active_jobs(&state.db),
+        get_preferences(&state.db),
     )?;
 
     Ok(Json(SystemStatusResponse {
@@ -72,7 +81,22 @@ async fn system_status(
         temp,
         inbox_count,
         active_jobs_count,
+        preferences,
     }))
+}
+
+async fn fetch_preferences(
+    State(state): State<AppState>,
+) -> Result<Json<AppPreferences>, AppError> {
+    Ok(Json(get_preferences(&state.db).await?))
+}
+
+async fn update_preferences(
+    State(state): State<AppState>,
+    Json(payload): Json<UpdatePreferencesRequest>,
+) -> Result<Json<AppPreferences>, AppError> {
+    let updated = save_preferences(&state.db, &payload).await?;
+    Ok(Json(updated))
 }
 
 async fn update_cli_path(

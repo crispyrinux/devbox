@@ -3,6 +3,7 @@ import type {
   AiStructureOutput,
   AiTestPayload,
   AiTestResponse,
+  AppPreferences,
   BatchImagesResponse,
   CertKeyType,
   CleanupReport,
@@ -50,6 +51,7 @@ import type {
   MdToPdfPreviewResponse,
   MediaCapabilities,
   OcrResultResponse,
+  OrganizePageSpec,
   OutputImageFormat,
   PasswordHashPayload,
   PasswordHashResponse,
@@ -724,6 +726,33 @@ export function updateCliPath(
       custom_path: customPath,
     }),
   });
+}
+
+export function fetchAppPreferences(): Promise<AppPreferences> {
+  return requestJson<AppPreferences>("/api/system/preferences");
+}
+
+export function updateAppPreferences(
+  payload: Partial<Omit<AppPreferences, "hard_max_upload_mb">>
+): Promise<AppPreferences> {
+  return requestJson<AppPreferences>("/api/system/preferences", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function organizePdfFile(
+  file: File,
+  plan: OrganizePageSpec[]
+): Promise<PdfToolResponse> {
+  const form = new FormData();
+  form.append("plan", JSON.stringify(plan));
+  form.append("file", file);
+  const response = await fetch("/api/tools/pdf/organize", {
+    method: "POST",
+    body: form,
+  });
+  return parseResponse<PdfToolResponse>(response);
 }
 
 export async function inspectPdfFile(file: File): Promise<PdfInspectResponse> {

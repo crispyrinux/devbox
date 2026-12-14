@@ -1,7 +1,8 @@
-import { useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { StatusTag } from "../../components/StatusTag";
 import {
   compressPdfFile,
+  fetchAppPreferences,
   inspectPdfFile,
   mergePdfFiles,
   rotatePdfFile,
@@ -9,16 +10,30 @@ import {
   watermarkPdfFile,
 } from "../../lib/api";
 import type {
+  AppPreferences,
   PdfInspectResponse,
   PdfToolResponse,
   WatermarkPosition,
 } from "../../lib/types";
+import { PdfPageOrganizer } from "./PdfPageOrganizer";
 
-type PdfOperation = "inspect" | "merge" | "split" | "rotate" | "watermark" | "compress";
+type PdfOperation =
+  | "organize"
+  | "inspect"
+  | "merge"
+  | "split"
+  | "rotate"
+  | "watermark"
+  | "compress";
 
 const OPERATIONS: Array<{ id: PdfOperation; label: string; detail: string }> = [
+  {
+    id: "organize",
+    label: "Organize Pages",
+    detail: "Visual thumbnails: drag-and-drop reorder, rotate, duplicate & delete",
+  },
   { id: "inspect", label: "Inspect", detail: "Read page count, sizes, rotations & metadata" },
-  { id: "merge", label: "Merge", detail: "Combine 2 to 20 PDFs in exact selected order" },
+  { id: "merge", label: "Merge", detail: "Combine multiple PDFs via drag-and-drop order" },
   { id: "split", label: "Split", detail: "Extract specific page ranges like 1-3, 5" },
   { id: "rotate", label: "Rotate", detail: "Rotate all or selected pages by 90 / 180 / 270 deg" },
   { id: "watermark", label: "Watermark", detail: "Stamp clean ASCII text across pages" },
@@ -90,8 +105,12 @@ function createMinimalDemoPdf(filename: string, pages: string[]): File {
 export function PdfUtilsPanel() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [operation, setOperation] = useState<PdfOperation>("inspect");
+  const [operation, setOperation] = useState<PdfOperation>("organize");
+  const [prefs, setPrefs] = useState<AppPreferences | null>(null);
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+  const [dropActive, setDropActive] = useState<boolean>(false);
+  const [dragMergeIdx, setDragMergeIdx] = useState<number | null>(null);
+  const [dragMergeOverIdx, setDragMergeOverIdx] = useState<number | null>(null);
   const [splitRanges, setSplitRanges] = useState<string>("1");
   const [rotateAngle, setRotateAngle] = useState<90 | 180 | 270>(90);
   const [targetPages, setTargetPages] = useState<string>("");
@@ -104,6 +123,55 @@ export function PdfUtilsPanel() {
   const [toolResult, setToolResult] = useState<PdfToolResponse | null>(null);
   const [showInlinePreview, setShowInlinePreview] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetchAppPreferences()
+      .then((res) => {
+        if (active) setPrefs(res);
+      })
+      .catch(() => {
+        // Non-fatal; fallback to defaults
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const maxPdfMb = prefs?.max_pdf_upload_mb ?? 250;
+  const maxMergeFiles = prefs?.max_pdf_merge_files ?? 20;
+
+  const handleOrganizerError = useCallback((msg: string | null) => {
+    setError(msg);
+  }, []);
+
+  const handleOrganizerSuccess = useCallback((res: PdfToolResponse) => {
+    setToolResult(res);
+    setInspectResult(null);
+    setShowInlinePreview(false);
+  }, []);
+
+  function handleReorderMergeFile(fromIdx: number, toIdx: number) {
+    if (fromIdx === toIdx) return;
+    setSelectedFiles((prev) => {
+      if (
+        fromIdx < 0 ||
+        toIdx < 0 ||
+        fromIdx >= prev.length ||
+        toIdx >= prev.length
+      ) {
+        return prev;
+      }
+      const next = [...prev];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, moved);
+      return next;
+    });
+  }
+
+  function handleRemoveFile(idx: number) {
+    setSelectedFiles((prev) => prev.filter((_, i) => i !== idx));
+  }
 
   function handleSelectOperation(next: PdfOperation) {
     setOperation(next);
@@ -224,10 +292,10 @@ export function PdfUtilsPanel() {
         <div className="flex flex-wrap items-center gap-2">
           <StatusTag tone="ok" label="PURE RUST LOPDF" />
           <StatusTag tone="neutral" label="LOCAL ONLY" />
-          <StatusTag tone="neutral" label="MAX 50 MIB" />
+          <StatusTag tone="neutral" label={`MAX ${maxPdfMb} MIB`} />
         </div>
         <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-          Inspect, merge, split, rotate, watermark, and structurally compress PDFs natively in Rust with magic-byte verification and UUID temp isolation.
+          Visually organize pages with thumbnails (drag-and-drop reorder, rotate, duplicate, delete), merge, split, rotate, watermark, and compress PDFs locally. Limit adjustable in System &amp; Tools -&gt; Configure.
         </p>
       </section>
 
@@ -268,14 +336,48 @@ export function PdfUtilsPanel() {
           </div>
         </div>
 
-        <div className="space-y-2">
+        <div
+          onDragOver={(e) => {
+            if (dragMergeIdx !== null) return;
+            e.preventDefault();
+            if (!dropActive) setDropActive(true);
+          }}
+          onDragLeave={() => setDropActive(false)}
+          onDrop={(e) => {
+            if (dragMergeIdx !== null) return;
+            e.preventDefault();
+            setDropActive(false);
+            const dropped = Array.from(e.dataTransfer.files).filter(
+              (f) => f.type === "application/pdf" || /\.pdf$/i.test(f.name)
+            );
+            if (dropped.length === 0) return;
+            if (operation === "merge") {
+              setSelectedFiles((prev) => [...prev, ...dropped]);
+            } else {
+              setSelectedFiles([dropped[0]]);
+            }
+            setError(null);
+          }}
+          className="space-y-2 rounded-[4px] border p-3 transition-[border-color]"
+          style={{
+            backgroundColor: "var(--bg-elevated)",
+            borderColor: dropActive
+              ? "var(--accent-primary)"
+              : "var(--border-default)",
+            outline: dropActive
+              ? "2px dashed var(--accent-primary)"
+              : undefined,
+          }}
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <label
               htmlFor="pdf-utils-file"
               className="block text-xs font-medium"
               style={{ color: "var(--text-secondary)" }}
             >
-              {operation === "merge" ? "PDF files to merge (2 to 20 files)" : "PDF file"}
+              {operation === "merge"
+                ? `Drop or select PDF files to merge (2 to ${maxMergeFiles} files, max ${maxPdfMb} MiB)`
+                : `Drop or select a PDF file (max ${maxPdfMb} MiB)`}
             </label>
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -303,7 +405,11 @@ export function PdfUtilsPanel() {
             accept=".pdf,application/pdf"
             onChange={(e) => {
               const list = e.target.files ? Array.from(e.target.files) : [];
-              setSelectedFiles(list);
+              if (operation === "merge" && selectedFiles.length > 0 && list.length > 0) {
+                setSelectedFiles((prev) => [...prev, ...list]);
+              } else {
+                setSelectedFiles(list);
+              }
               setError(null);
             }}
             className="block w-full text-sm file:mr-3 file:min-h-[44px] file:rounded-[4px] file:border file:px-3 file:py-2 file:font-medium file:cursor-pointer"
@@ -311,45 +417,117 @@ export function PdfUtilsPanel() {
 
           {selectedFiles.length > 0 && (
             <div
-              className="rounded-[4px] border p-3 space-y-2"
+              className="rounded-[4px] border p-2.5 space-y-2"
               style={{
-                backgroundColor: "var(--bg-elevated)",
+                backgroundColor: "var(--bg-surface)",
                 borderColor: "var(--border-subtle)",
               }}
             >
-              {selectedFiles.map((file, idx) => (
-                <div
-                  key={`${file.name}-${idx}`}
-                  className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono"
+              {operation === "merge" && selectedFiles.length > 1 && (
+                <p
+                  className="text-[11px] font-mono"
+                  style={{ color: "var(--text-secondary)" }}
                 >
-                  <span className="truncate">
-                    {idx + 1}. {file.name} ({(file.size / 1024).toFixed(1)} KB)
-                  </span>
-                  {operation === "merge" && selectedFiles.length > 1 && (
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        disabled={idx === 0}
-                        onClick={() => handleMoveFile(idx, -1)}
-                        className="wb-btn-secondary text-xs min-h-[44px]"
-                      >
-                        Up
-                      </button>
-                      <button
-                        type="button"
-                        disabled={idx === selectedFiles.length - 1}
-                        onClick={() => handleMoveFile(idx, 1)}
-                        className="wb-btn-secondary text-xs min-h-[44px]"
-                      >
-                        Down
-                      </button>
-                    </div>
-                  )}
-                </div>
-              ))}
+                  Drag rows to reorder merge sequence, or use Up / Down buttons.
+                </p>
+              )}
+              {selectedFiles.map((file, idx) => {
+                const isMerge = operation === "merge";
+                const isDropTarget =
+                  isMerge && dragMergeOverIdx === idx && dragMergeIdx !== idx;
+                return (
+                  <div
+                    key={`${file.name}-${idx}`}
+                    draggable={isMerge && selectedFiles.length > 1}
+                    onDragStart={(e) => {
+                      if (!isMerge) return;
+                      e.stopPropagation();
+                      setDragMergeIdx(idx);
+                      e.dataTransfer.effectAllowed = "move";
+                      e.dataTransfer.setData("text/plain", String(idx));
+                    }}
+                    onDragOver={(e) => {
+                      if (!isMerge || dragMergeIdx === null) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (dragMergeOverIdx !== idx) setDragMergeOverIdx(idx);
+                    }}
+                    onDrop={(e) => {
+                      if (!isMerge || dragMergeIdx === null) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      handleReorderMergeFile(dragMergeIdx, idx);
+                      setDragMergeIdx(null);
+                      setDragMergeOverIdx(null);
+                    }}
+                    onDragEnd={() => {
+                      setDragMergeIdx(null);
+                      setDragMergeOverIdx(null);
+                    }}
+                    className={`flex flex-wrap items-center justify-between gap-2 rounded-[4px] border px-2.5 py-1.5 text-xs font-mono ${
+                      isMerge && selectedFiles.length > 1
+                        ? "cursor-grab active:cursor-grabbing"
+                        : ""
+                    }`}
+                    style={{
+                      backgroundColor: "var(--bg-elevated)",
+                      borderColor: isDropTarget
+                        ? "var(--accent-primary)"
+                        : "var(--border-subtle)",
+                      outline: isDropTarget
+                        ? "2px dashed var(--accent-primary)"
+                        : undefined,
+                    }}
+                  >
+                    <span className="truncate">
+                      {idx + 1}. {file.name} ({(file.size / 1024).toFixed(1)} KB)
+                    </span>
+                    {isMerge && (
+                      <div className="flex items-center gap-1.5">
+                        {selectedFiles.length > 1 && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              onClick={() => handleMoveFile(idx, -1)}
+                              className="wb-btn-secondary text-xs min-h-[44px]"
+                            >
+                              Up
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === selectedFiles.length - 1}
+                              onClick={() => handleMoveFile(idx, 1)}
+                              className="wb-btn-secondary text-xs min-h-[44px]"
+                            >
+                              Down
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveFile(idx)}
+                          className="wb-btn-secondary text-xs min-h-[44px]"
+                          style={{ color: "var(--status-err)" }}
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
+
+        {operation === "organize" && (
+          <PdfPageOrganizer
+            file={selectedFiles[0] ?? null}
+            onExportSuccess={handleOrganizerSuccess}
+            onError={handleOrganizerError}
+          />
+        )}
 
         {operation === "split" && (
           <div className="space-y-1.5">
@@ -490,15 +668,17 @@ export function PdfUtilsPanel() {
           </div>
         )}
 
-        <div className="flex justify-end">
-          <button
-            type="submit"
-            disabled={busy}
-            className="wb-btn-primary min-h-[44px]"
-          >
-            {busy ? "Processing..." : `Run ${OPERATIONS.find((o) => o.id === operation)?.label ?? "PDF Tool"}`}
-          </button>
-        </div>
+        {operation !== "organize" && (
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={busy}
+              className="wb-btn-primary min-h-[44px]"
+            >
+              {busy ? "Processing..." : `Run ${OPERATIONS.find((o) => o.id === operation)?.label ?? "PDF Tool"}`}
+            </button>
+          </div>
+        )}
 
         {error && (
           <div

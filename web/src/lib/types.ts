@@ -344,12 +344,22 @@ export interface CleanupReport {
   freed_bytes: number;
 }
 
+export interface AppPreferences {
+  max_pdf_upload_mb: number;
+  max_pdf_merge_files: number;
+  max_image_upload_mb: number;
+  max_image_batch_files: number;
+  image_parallel_chunk: number;
+  hard_max_upload_mb: number;
+}
+
 export interface SystemStatusResponse {
   bind: string;
   cli_tools: CliProbeResult[];
   temp: TempStats;
   inbox_count: number;
   active_jobs_count: number;
+  preferences: AppPreferences;
 }
 
 export interface ToolMeta {
@@ -649,6 +659,11 @@ export interface PdfInspectResponse {
   author: string | null;
   creator: string | null;
   pages: PdfPageInfo[];
+}
+
+export interface OrganizePageSpec {
+  page: number;
+  rotate: number;
 }
 
 export interface PdfToolResponse {
