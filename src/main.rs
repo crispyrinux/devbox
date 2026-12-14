@@ -10,6 +10,7 @@ use devbox::jobs::runner::JobRunner;
 use devbox::secrets::SecretStore;
 use devbox::state::AppState;
 use devbox::temp_manager::{spawn_cleanup_loop, TempManager};
+use devbox::tools::file_utils::rename::FileUndoStore;
 use devbox::tools::network::lan_drop::LanDropManager;
 use devbox::{build_router, error::AppError};
 
@@ -56,6 +57,7 @@ async fn run() -> Result<(), AppError> {
         temp,
         lan_drop: Arc::clone(&lan_drop),
         jobs: Arc::clone(&jobs),
+        file_undo: Arc::new(FileUndoStore::new()),
         secrets: SecretStore::windows_keyring("devbox-local", "ai-api-key"),
         config: Arc::clone(&config),
     };

@@ -5,6 +5,7 @@ import { AiSettingsPage } from "./features/ai/AiSettingsPage";
 import { CryptoEncodePage } from "./features/crypto/CryptoEncodePage";
 import { DevTextPage } from "./features/dev_text/DevTextPage";
 import { DocsPage, type DocsSubTab } from "./features/docs/DocsPage";
+import { FileUtilsPage } from "./features/files/FileUtilsPage";
 import { InboxPage } from "./features/inbox/InboxPage";
 import { ImageToolsPage } from "./features/images/ImageToolsPage";
 import { JobsPage } from "./features/jobs/JobsPage";
@@ -33,6 +34,7 @@ function parseHashState(): {
   if (hash === "docs/markitdown") return { view: "docs", networkTab: "ports", docsTab: "markitdown" };
   if (hash === "docs/pdf-utils") return { view: "docs", networkTab: "ports", docsTab: "pdf-utils" };
   if (hash === "docs") return { view: "docs", networkTab: "ports", docsTab: "pdf-docx" };
+  if (hash === "files") return { view: "files", networkTab: "ports", docsTab: "pdf-docx" };
   if (hash === "network/lan-drop") return { view: "network", networkTab: "lan-drop", docsTab: "pdf-docx" };
   if (hash === "network") return { view: "network", networkTab: "ports", docsTab: "pdf-docx" };
   if (hash === "jobs") return { view: "jobs", networkTab: "ports", docsTab: "pdf-docx" };
@@ -101,6 +103,8 @@ export function App() {
         selectView("docs", "markitdown");
       } else if (toolId === "pdf-utils") {
         selectView("docs", "pdf-utils");
+      } else if (toolId === "file-utils") {
+        selectView("files");
       } else if (toolId === "port-inspector") {
         selectView("network", undefined);
       } else if (toolId === "lan-drop") {
@@ -132,6 +136,7 @@ export function App() {
         {activeView === "images" && <ImageToolsPage />}
         {activeView === "media" && <MediaPage />}
         {activeView === "docs" && <DocsPage initialSubTab={docsTab} />}
+        {activeView === "files" && <FileUtilsPage />}
         {activeView === "network" && <NetworkPage initialSubTab={networkTab} />}
         {activeView === "jobs" && <JobsPage />}
         {activeView === "ai" && <AiSettingsPage />}

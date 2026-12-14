@@ -655,3 +655,90 @@ export interface PdfToolResponse {
   download_url: string;
   inline_preview_url: string;
 }
+
+export interface DuplicateGroup {
+  blake3_hex: string;
+  size_bytes: number;
+  reclaimable_bytes: number;
+  paths: string[];
+}
+
+export interface DuplicateScanResponse {
+  root_dir: string;
+  scanned_files: number;
+  size_candidates: number;
+  prefix_candidates: number;
+  duplicate_groups: number;
+  total_reclaimable_bytes: number;
+  truncated: boolean;
+  duration_ms: number;
+  groups: DuplicateGroup[];
+}
+
+export interface TrashFilesResponse {
+  root_dir: string;
+  trashed_count: number;
+  trashed_paths: string[];
+}
+
+export interface RenamePair {
+  from: string;
+  to: string;
+}
+
+export interface RenamePreviewItem {
+  from: string;
+  to: string;
+  original_name: string;
+  new_name: string;
+  changed: boolean;
+  collision: boolean;
+  invalid_reason: string | null;
+}
+
+export interface RenamePreviewResponse {
+  root_dir: string;
+  total_scanned: number;
+  changed_count: number;
+  collision_count: number;
+  invalid_count: number;
+  items: RenamePreviewItem[];
+}
+
+export interface RenameApplyResponse {
+  undo_id: string;
+  root_dir: string;
+  renamed_count: number;
+}
+
+export interface RenameUndoResponse {
+  undo_id: string;
+  restored_count: number;
+}
+
+export interface UndoBatchSummary {
+  undo_id: string;
+  root_dir: string;
+  created_at: string;
+  file_count: number;
+}
+
+export interface DiskEntryItem {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  size_bytes: number;
+  file_count: number;
+  percent_of_total: number;
+  is_heavy_cache: boolean;
+}
+
+export interface DiskUsageResponse {
+  root_dir: string;
+  total_bytes: number;
+  total_files: number;
+  total_dirs: number;
+  duration_ms: number;
+  entries: DiskEntryItem[];
+  heavy_caches: DiskEntryItem[];
+}

@@ -9,7 +9,9 @@ import type {
   CreateDemoJobPayload,
   CreateItemPayload,
   DiscoveryItem,
+  DiskUsageResponse,
   DocsCapabilities,
+  DuplicateScanResponse,
   EncodePayload,
   EncodeResponse,
   ExtractMediaPayload,
@@ -47,6 +49,10 @@ import type {
   QrScanResponse,
   RegexTestPayload,
   RegexTestResponse,
+  RenameApplyResponse,
+  RenamePair,
+  RenamePreviewResponse,
+  RenameUndoResponse,
   SharedDropFile,
   SqlFormatPayload,
   SqlFormatResponse,
@@ -64,6 +70,8 @@ import type {
   JqPayload,
   JqResponse,
   ToolMeta,
+  TrashFilesResponse,
+  UndoBatchSummary,
   UpdateAiSettingsPayload,
   UpdateItemPayload,
   WatermarkPosition,
@@ -772,4 +780,76 @@ export async function compressPdfFile(file: File): Promise<PdfToolResponse> {
     body: form,
   });
   return parseResponse<PdfToolResponse>(response);
+}
+
+export function scanDuplicateFiles(payload: {
+  root_dir: string;
+  min_size_bytes?: number;
+  max_depth?: number;
+  include_hidden?: boolean;
+}): Promise<DuplicateScanResponse> {
+  return requestJson<DuplicateScanResponse>("/api/tools/files/duplicates/scan", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function trashDuplicateFiles(payload: {
+  root_dir: string;
+  paths: string[];
+}): Promise<TrashFilesResponse> {
+  return requestJson<TrashFilesResponse>("/api/tools/files/duplicates/trash", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function previewBatchRename(payload: {
+  root_dir: string;
+  include_subdirs?: boolean;
+  find_pattern?: string;
+  replace_with?: string;
+  use_regex?: boolean;
+  prefix?: string;
+  suffix?: string;
+  lowercase?: boolean;
+  counter_start?: number;
+  counter_pad?: number;
+}): Promise<RenamePreviewResponse> {
+  return requestJson<RenamePreviewResponse>("/api/tools/files/rename/preview", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function applyBatchRename(payload: {
+  root_dir: string;
+  operations: RenamePair[];
+}): Promise<RenameApplyResponse> {
+  return requestJson<RenameApplyResponse>("/api/tools/files/rename/apply", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function undoBatchRename(undoId: string): Promise<RenameUndoResponse> {
+  return requestJson<RenameUndoResponse>("/api/tools/files/rename/undo", {
+    method: "POST",
+    body: JSON.stringify({ undo_id: undoId }),
+  });
+}
+
+export function fetchRenameHistory(): Promise<UndoBatchSummary[]> {
+  return requestJson<UndoBatchSummary[]>("/api/tools/files/rename/history");
+}
+
+export function analyzeDiskUsage(payload: {
+  root_dir: string;
+  max_depth?: number;
+  top_n?: number;
+}): Promise<DiskUsageResponse> {
+  return requestJson<DiskUsageResponse>("/api/tools/files/disk-usage", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
 }

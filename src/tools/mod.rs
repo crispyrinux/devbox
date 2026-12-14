@@ -3,6 +3,7 @@ pub mod crypto_encode;
 pub mod dev_text;
 pub mod discovery_inbox;
 pub mod docs;
+pub mod file_utils;
 pub mod images;
 pub mod media;
 pub mod network;
@@ -132,6 +133,14 @@ pub fn tool_catalog() -> Vec<ToolMeta> {
             route: Some("/docs/pdf-utils"),
         },
         ToolMeta {
+            id: "file-utils",
+            name: "Local File Utilities (Duplicates, Rename, Disk)",
+            category: "Documents & Files",
+            status: "active",
+            summary: "BLAKE3 parallel duplicate finder with Recycle Bin trash, batch rename with preview & undo log, and disk usage analyzer.",
+            route: Some("/files"),
+        },
+        ToolMeta {
             id: "ai-settings",
             name: "AI Layer Settings",
             category: "AI & Knowledge",
@@ -154,6 +163,7 @@ pub fn json_router() -> Router<AppState> {
         .nest("/tools/media", media::json_router())
         .nest("/tools/docs", docs::json_router())
         .nest("/tools/pdf", pdf_utils::json_router())
+        .nest("/tools/files", file_utils::router())
         .nest("/tools/network", network::json_router())
 }
 

@@ -14,6 +14,7 @@ use devbox::jobs::runner::JobRunner;
 use devbox::secrets::SecretStore;
 use devbox::state::AppState;
 use devbox::temp_manager::TempManager;
+use devbox::tools::file_utils::rename::FileUndoStore;
 use devbox::tools::network::lan_drop::LanDropManager;
 
 async fn setup_test_app() -> (axum::Router, tempfile::TempDir) {
@@ -44,6 +45,7 @@ async fn setup_test_app() -> (axum::Router, tempfile::TempDir) {
         temp,
         lan_drop,
         jobs,
+        file_undo: Arc::new(FileUndoStore::new()),
         secrets: SecretStore::in_memory(),
         config,
     };
@@ -2581,4 +2583,131 @@ async fn pdf_utils_merge_split_rotate_watermark_compress_and_guards_work() {
         .await
         .expect("bad dl resp");
     assert_eq!(bad_dl.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn file_utils_guardrails_duplicates_rename_undo_and_disk_usage_work() {
+    let (app, _tmp) = setup_test_app().await;
+
+    // 1. Tool catalog lists file-utils as active
+    let (tools_status, tools_body) = send_json(&app, Method::GET, "/api/tools", None).await;
+    assert_eq!(tools_status, StatusCode::OK);
+    let file_tool = tools_body
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .find(|item| item["id"] == "file-utils")
+        .expect("file-utils in catalog");
+    assert_eq!(file_tool["status"], "active");
+
+    // 2. Protected system paths & drive roots are blocked
+    let (root_status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/files/disk-usage",
+        Some(json!({ "root_dir": "C:\\" })),
+    )
+    .await;
+    assert_eq!(root_status, StatusCode::BAD_REQUEST);
+
+    let (win_status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/files/duplicates/scan",
+        Some(json!({ "root_dir": "C:\\Windows" })),
+    )
+    .await;
+    assert_eq!(win_status, StatusCode::BAD_REQUEST);
+
+    // 3. Create isolated test folder with duplicates + node_modules cache
+    let work = tempfile::tempdir().expect("work tempdir");
+    let work_str = work.path().to_string_lossy().into_owned();
+    let payload = vec![b'Z'; 6000];
+    std::fs::write(work.path().join("alpha_01.txt"), &payload).expect("w1");
+    std::fs::write(work.path().join("alpha_02.txt"), &payload).expect("w2");
+    let nm = work.path().join("node_modules");
+    std::fs::create_dir_all(&nm).expect("mkdir nm");
+    std::fs::write(nm.join("pkg.js"), vec![b'J'; 2048]).expect("w3");
+
+    // 4. Duplicate scan
+    let (dup_status, dup_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/files/duplicates/scan",
+        Some(json!({ "root_dir": work_str })),
+    )
+    .await;
+    assert_eq!(dup_status, StatusCode::OK);
+    assert_eq!(dup_body["duplicate_groups"], 1);
+    assert_eq!(dup_body["total_reclaimable_bytes"], 6000);
+
+    // 5. Batch Rename preview -> apply -> history -> undo
+    let (prev_status, prev_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/files/rename/preview",
+        Some(json!({
+            "root_dir": work_str,
+            "include_subdirs": false,
+            "find_pattern": "alpha_",
+            "replace_with": "beta_",
+            "prefix": "doc_"
+        })),
+    )
+    .await;
+    assert_eq!(prev_status, StatusCode::OK);
+    assert_eq!(prev_body["changed_count"], 2);
+    assert_eq!(prev_body["collision_count"], 0);
+
+    let ops: Vec<Value> = prev_body["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .filter(|i| i["changed"].as_bool().unwrap_or(false))
+        .map(|i| json!({ "from": i["from"], "to": i["to"] }))
+        .collect();
+
+    let (apply_status, apply_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/files/rename/apply",
+        Some(json!({ "root_dir": work_str, "operations": ops })),
+    )
+    .await;
+    assert_eq!(apply_status, StatusCode::OK);
+    assert_eq!(apply_body["renamed_count"], 2);
+    let undo_id = apply_body["undo_id"].as_str().expect("undo_id").to_string();
+    assert!(work.path().join("doc_beta_01.txt").is_file());
+
+    let (hist_status, hist_body) =
+        send_json(&app, Method::GET, "/api/tools/files/rename/history", None).await;
+    assert_eq!(hist_status, StatusCode::OK);
+    assert!(hist_body
+        .as_array()
+        .expect("hist")
+        .iter()
+        .any(|b| b["undo_id"] == undo_id));
+
+    let (undo_status, undo_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/files/rename/undo",
+        Some(json!({ "undo_id": undo_id })),
+    )
+    .await;
+    assert_eq!(undo_status, StatusCode::OK);
+    assert_eq!(undo_body["restored_count"], 2);
+    assert!(work.path().join("alpha_01.txt").is_file());
+
+    // 6. Disk Usage Analyzer highlights node_modules
+    let (disk_status, disk_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/files/disk-usage",
+        Some(json!({ "root_dir": work_str })),
+    )
+    .await;
+    assert_eq!(disk_status, StatusCode::OK);
+    assert_eq!(disk_body["total_bytes"], 14048);
+    assert_eq!(disk_body["heavy_caches"][0]["name"], "node_modules");
 }
