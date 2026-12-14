@@ -39,6 +39,8 @@ import type {
   PasswordVerifyPayload,
   PasswordVerifyResponse,
   PdfConvertMode,
+  PdfInspectResponse,
+  PdfToolResponse,
   PortEntry,
   QrFormat,
   QrGeneratePayload,
@@ -64,6 +66,7 @@ import type {
   ToolMeta,
   UpdateAiSettingsPayload,
   UpdateItemPayload,
+  WatermarkPosition,
   YoutubeDownloadPayload,
   YoutubeInfoPayload,
   YoutubeVideoInfo,
@@ -681,4 +684,92 @@ export async function convertMarkitdownFiles(
     body: form,
   });
   return parseResponse<MarkitdownBatchResponse>(response);
+}
+
+export async function inspectPdfFile(file: File): Promise<PdfInspectResponse> {
+  const form = new FormData();
+  form.append("file", file);
+  const response = await fetch("/api/tools/pdf/inspect", {
+    method: "POST",
+    body: form,
+  });
+  return parseResponse<PdfInspectResponse>(response);
+}
+
+export async function mergePdfFiles(files: File[]): Promise<PdfToolResponse> {
+  const form = new FormData();
+  for (const file of files) {
+    form.append("file", file);
+  }
+  const response = await fetch("/api/tools/pdf/merge", {
+    method: "POST",
+    body: form,
+  });
+  return parseResponse<PdfToolResponse>(response);
+}
+
+export async function splitPdfFile(
+  file: File,
+  ranges: string
+): Promise<PdfToolResponse> {
+  const form = new FormData();
+  form.append("ranges", ranges);
+  form.append("file", file);
+  const response = await fetch("/api/tools/pdf/split", {
+    method: "POST",
+    body: form,
+  });
+  return parseResponse<PdfToolResponse>(response);
+}
+
+export async function rotatePdfFile(
+  file: File,
+  angle: 90 | 180 | 270,
+  pages?: string
+): Promise<PdfToolResponse> {
+  const form = new FormData();
+  form.append("angle", String(angle));
+  if (pages && pages.trim()) {
+    form.append("pages", pages.trim());
+  }
+  form.append("file", file);
+  const response = await fetch("/api/tools/pdf/rotate", {
+    method: "POST",
+    body: form,
+  });
+  return parseResponse<PdfToolResponse>(response);
+}
+
+export async function watermarkPdfFile(
+  file: File,
+  params: {
+    text: string;
+    fontSize: number;
+    position: WatermarkPosition;
+    pages?: string;
+  }
+): Promise<PdfToolResponse> {
+  const form = new FormData();
+  form.append("text", params.text);
+  form.append("font_size", String(params.fontSize));
+  form.append("position", params.position);
+  if (params.pages && params.pages.trim()) {
+    form.append("pages", params.pages.trim());
+  }
+  form.append("file", file);
+  const response = await fetch("/api/tools/pdf/watermark", {
+    method: "POST",
+    body: form,
+  });
+  return parseResponse<PdfToolResponse>(response);
+}
+
+export async function compressPdfFile(file: File): Promise<PdfToolResponse> {
+  const form = new FormData();
+  form.append("file", file);
+  const response = await fetch("/api/tools/pdf/compress", {
+    method: "POST",
+    body: form,
+  });
+  return parseResponse<PdfToolResponse>(response);
 }

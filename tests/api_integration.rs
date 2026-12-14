@@ -2326,3 +2326,259 @@ async fn docs_markitdown_single_batch_zip_and_guardrails_work() {
         .expect("bad id resp");
     assert_eq!(traversal_resp.status(), StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn pdf_utils_merge_split_rotate_watermark_compress_and_guards_work() {
+    use markitdown_rs::fixtures::sample_pdf_bytes;
+
+    let (app, _tmp) = setup_test_app().await;
+
+    // 1. Tool catalog lists pdf-utils as active
+    let (tools_status, tools_body) = send_json(&app, Method::GET, "/api/tools", None).await;
+    assert_eq!(tools_status, StatusCode::OK);
+    let pdf_tool = tools_body
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .find(|item| item["id"] == "pdf-utils")
+        .expect("pdf-utils in catalog");
+    assert_eq!(pdf_tool["status"], "active");
+
+    let pdf_one = sample_pdf_bytes("DevBox PDF Page One");
+    let pdf_two = sample_pdf_bytes("DevBox PDF Page Two");
+
+    // 2. Inspect PDF
+    let b_ins = "----DevBoxPdfInspect";
+    let ins_body = build_multipart_images_body(b_ins, &[], &[("one.pdf", &pdf_one)]);
+    let ins_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/pdf/inspect")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b_ins}"),
+                )
+                .body(Body::from(ins_body))
+                .expect("inspect req"),
+        )
+        .await
+        .expect("inspect resp");
+    assert_eq!(ins_resp.status(), StatusCode::OK);
+    let ins_json: Value = serde_json::from_slice(
+        &ins_resp
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes(),
+    )
+    .expect("json");
+    assert_eq!(ins_json["page_count"], 1);
+
+    // 3. Merge two PDFs -> download & verify 2 pages
+    let b_mrg = "----DevBoxPdfMerge";
+    let mrg_body =
+        build_multipart_images_body(b_mrg, &[], &[("a.pdf", &pdf_one), ("b.pdf", &pdf_two)]);
+    let mrg_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/pdf/merge")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b_mrg}"),
+                )
+                .body(Body::from(mrg_body))
+                .expect("merge req"),
+        )
+        .await
+        .expect("merge resp");
+    assert_eq!(mrg_resp.status(), StatusCode::OK);
+    let mrg_json: Value = serde_json::from_slice(
+        &mrg_resp
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes(),
+    )
+    .expect("json");
+    assert_eq!(mrg_json["page_count"], 2);
+
+    let dl_url = mrg_json["download_url"].as_str().expect("download_url");
+    let merged_dl = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(dl_url)
+                .body(Body::empty())
+                .expect("dl req"),
+        )
+        .await
+        .expect("dl resp");
+    assert_eq!(merged_dl.status(), StatusCode::OK);
+    let merged_bytes = merged_dl
+        .into_body()
+        .collect()
+        .await
+        .expect("merged bytes")
+        .to_bytes();
+    assert!(merged_bytes.starts_with(b"%PDF-"));
+
+    // 4. Split page 2 from merged PDF
+    let b_spl = "----DevBoxPdfSplit";
+    let spl_body =
+        build_multipart_images_body(b_spl, &[("ranges", "2")], &[("m.pdf", &merged_bytes)]);
+    let spl_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/pdf/split")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b_spl}"),
+                )
+                .body(Body::from(spl_body))
+                .expect("split req"),
+        )
+        .await
+        .expect("split resp");
+    assert_eq!(spl_resp.status(), StatusCode::OK);
+    let spl_json: Value = serde_json::from_slice(
+        &spl_resp
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes(),
+    )
+    .expect("json");
+    assert_eq!(spl_json["page_count"], 1);
+
+    // 5. Rotate & Watermark & Compress
+    let b_rot = "----DevBoxPdfRotate";
+    let rot_body = build_multipart_images_body(
+        b_rot,
+        &[("angle", "90"), ("pages", "1")],
+        &[("m.pdf", &merged_bytes)],
+    );
+    let rot_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/pdf/rotate")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b_rot}"),
+                )
+                .body(Body::from(rot_body))
+                .expect("rot req"),
+        )
+        .await
+        .expect("rot resp");
+    assert_eq!(rot_resp.status(), StatusCode::OK);
+
+    let b_wm = "----DevBoxPdfWatermark";
+    let wm_body = build_multipart_images_body(
+        b_wm,
+        &[
+            ("text", "DRAFT"),
+            ("font_size", "40"),
+            ("position", "center"),
+        ],
+        &[("m.pdf", &merged_bytes)],
+    );
+    let wm_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/pdf/watermark")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b_wm}"),
+                )
+                .body(Body::from(wm_body))
+                .expect("wm req"),
+        )
+        .await
+        .expect("wm resp");
+    assert_eq!(wm_resp.status(), StatusCode::OK);
+
+    let b_cmp = "----DevBoxPdfCompress";
+    let cmp_body = build_multipart_images_body(b_cmp, &[], &[("m.pdf", &merged_bytes)]);
+    let cmp_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/pdf/compress")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b_cmp}"),
+                )
+                .body(Body::from(cmp_body))
+                .expect("cmp req"),
+        )
+        .await
+        .expect("cmp resp");
+    assert_eq!(cmp_resp.status(), StatusCode::OK);
+
+    // 6. Guardrails: reject spoofed PDF, invalid rotation angle, and non-UUID download
+    let b_spoof = "----DevBoxPdfSpoof";
+    let spoof_body = build_multipart_images_body(b_spoof, &[], &[("bad.pdf", b"not a pdf")]);
+    let spoof_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/pdf/inspect")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b_spoof}"),
+                )
+                .body(Body::from(spoof_body))
+                .expect("spoof req"),
+        )
+        .await
+        .expect("spoof resp");
+    assert_eq!(spoof_resp.status(), StatusCode::BAD_REQUEST);
+
+    let b_bad_ang = "----DevBoxPdfBadAngle";
+    let bad_ang_body =
+        build_multipart_images_body(b_bad_ang, &[("angle", "45")], &[("one.pdf", &pdf_one)]);
+    let bad_ang_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/pdf/rotate")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b_bad_ang}"),
+                )
+                .body(Body::from(bad_ang_body))
+                .expect("bad angle req"),
+        )
+        .await
+        .expect("bad angle resp");
+    assert_eq!(bad_ang_resp.status(), StatusCode::BAD_REQUEST);
+
+    let bad_dl = app
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/tools/pdf/download/not-a-uuid")
+                .body(Body::empty())
+                .expect("bad dl req"),
+        )
+        .await
+        .expect("bad dl resp");
+    assert_eq!(bad_dl.status(), StatusCode::BAD_REQUEST);
+}

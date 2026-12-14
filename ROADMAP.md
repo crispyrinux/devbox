@@ -41,7 +41,7 @@ Pengembangan dilakukan bertahap: satu fitur kecil per iterasi, disertai `cargo t
 - [x] **Benchmark (`criterion`)** — bandingkan kecepatan & memori `markitdown-rs` vs `markitdown` Python asli.
 
 ## Fase 5 — Ekspansi Tools
-- [ ] PDF utilities (merge, split, rotate, compress, watermark).
+- [x] PDF utilities (merge, split, rotate, compress, watermark).
 - [ ] File utilities: pencari file duplikat berbasis hash BLAKE3, batch rename dengan preview, disk usage analyzer.
 - [ ] Security & Crypto utilities: Certificate/PEM inspector + self-signed generator (`x509-parser`, `rcgen`), Keypair generator (Ed25519/X25519/RSA).
 - [ ] Spesialis (opsional sesuai kebutuhan): EVM toolkit (`alloy`), GLB inspector/optimizer (`gltf` + `gltf-transform`), OCR lokal (Tesseract), ringkasan/Q&A Markdown via AI Layer.

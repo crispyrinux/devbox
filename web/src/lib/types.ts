@@ -623,3 +623,35 @@ export interface MarkitdownBatchResponse {
   ai_warning: string | null;
   items: MarkitdownItemResponse[];
 }
+
+export type WatermarkPosition = "center" | "top" | "bottom";
+
+export interface PdfPageInfo {
+  page: number;
+  width_pt: number;
+  height_pt: number;
+  rotation: number;
+}
+
+export interface PdfInspectResponse {
+  filename: string;
+  version: string;
+  file_bytes: number;
+  page_count: number;
+  title: string | null;
+  author: string | null;
+  creator: string | null;
+  pages: PdfPageInfo[];
+}
+
+export interface PdfToolResponse {
+  operation: string;
+  id: string;
+  input_bytes: number;
+  output_bytes: number;
+  saved_pct: number | null;
+  page_count: number;
+  download_filename: string;
+  download_url: string;
+  inline_preview_url: string;
+}

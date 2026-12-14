@@ -6,6 +6,7 @@ pub mod docs;
 pub mod images;
 pub mod media;
 pub mod network;
+pub mod pdf_utils;
 pub mod qr;
 
 use axum::routing::get;
@@ -123,6 +124,14 @@ pub fn tool_catalog() -> Vec<ToolMeta> {
             route: Some("/docs"),
         },
         ToolMeta {
+            id: "pdf-utils",
+            name: "PDF Utilities (Merge, Split, Rotate, Watermark)",
+            category: "Documents & Files",
+            status: "active",
+            summary: "Pure-Rust lopdf toolkit to inspect, merge, split page ranges, rotate, watermark, and structurally compress PDFs.",
+            route: Some("/docs/pdf-utils"),
+        },
+        ToolMeta {
             id: "ai-settings",
             name: "AI Layer Settings",
             category: "AI & Knowledge",
@@ -144,6 +153,7 @@ pub fn json_router() -> Router<AppState> {
         .nest("/tools/images", images::json_router())
         .nest("/tools/media", media::json_router())
         .nest("/tools/docs", docs::json_router())
+        .nest("/tools/pdf", pdf_utils::json_router())
         .nest("/tools/network", network::json_router())
 }
 
@@ -154,6 +164,7 @@ pub fn upload_router() -> Router<AppState> {
         .nest("/tools/images", images::upload_router())
         .nest("/tools/media", media::upload_router())
         .nest("/tools/docs", docs::upload_router())
+        .nest("/tools/pdf", pdf_utils::upload_router())
         .nest("/tools/network", network::upload_router())
 }
 

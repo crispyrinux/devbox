@@ -1,28 +1,38 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { MarkitdownPanel } from "./MarkitdownPanel";
 import { MdToPdfPanel } from "./MdToPdfPanel";
 import { PdfDocxPanel } from "./PdfDocxPanel";
+import { PdfUtilsPanel } from "./PdfUtilsPanel";
 
-type DocsTab = "pdf-docx" | "md-pdf" | "markitdown";
+export type DocsSubTab = "pdf-docx" | "md-pdf" | "markitdown" | "pdf-utils";
 
-const TABS: Array<{ id: DocsTab; label: string }> = [
+interface DocsPageProps {
+  initialSubTab?: DocsSubTab;
+}
+
+const TABS: Array<{ id: DocsSubTab; label: string }> = [
   { id: "pdf-docx", label: "PDF <-> DOCX" },
   { id: "md-pdf", label: "Markdown -> PDF" },
   { id: "markitdown", label: "Docs -> Markdown (Rust)" },
+  { id: "pdf-utils", label: "PDF Utilities" },
 ];
 
-export function DocsPage() {
-  const [activeTab, setActiveTab] = useState<DocsTab>("pdf-docx");
+export function DocsPage({ initialSubTab = "pdf-docx" }: DocsPageProps) {
+  const [activeTab, setActiveTab] = useState<DocsSubTab>(initialSubTab);
+
+  useEffect(() => {
+    setActiveTab(initialSubTab);
+  }, [initialSubTab]);
 
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-lg font-semibold tracking-tight">
-            Document Conversion
+            Document & PDF Workbench
           </h1>
           <p className="text-sm" style={{ color: "var(--text-secondary)" }}>
-            Convert PDF/DOCX via LibreOffice or AI structure validation, compile Markdown to PDFs with Typst/Pandoc, and batch convert documents to Markdown in pure Rust.
+            Convert PDF/DOCX, compile Markdown to PDFs, batch convert documents to Markdown in pure Rust, and merge/split/rotate/watermark PDFs.
           </p>
         </div>
 
@@ -67,6 +77,7 @@ export function DocsPage() {
       {activeTab === "pdf-docx" && <PdfDocxPanel />}
       {activeTab === "md-pdf" && <MdToPdfPanel />}
       {activeTab === "markitdown" && <MarkitdownPanel />}
+      {activeTab === "pdf-utils" && <PdfUtilsPanel />}
     </div>
   );
 }

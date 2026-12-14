@@ -4,7 +4,7 @@ import { AuthToolsPage } from "./features/auth/AuthToolsPage";
 import { AiSettingsPage } from "./features/ai/AiSettingsPage";
 import { CryptoEncodePage } from "./features/crypto/CryptoEncodePage";
 import { DevTextPage } from "./features/dev_text/DevTextPage";
-import { DocsPage } from "./features/docs/DocsPage";
+import { DocsPage, type DocsSubTab } from "./features/docs/DocsPage";
 import { InboxPage } from "./features/inbox/InboxPage";
 import { ImageToolsPage } from "./features/images/ImageToolsPage";
 import { JobsPage } from "./features/jobs/JobsPage";
@@ -14,30 +14,38 @@ import { QrToolsPage } from "./features/qr/QrToolsPage";
 import { SystemPage } from "./features/system/SystemPage";
 import { useTheme } from "./hooks/useTheme";
 
-function parseHashState(): { view: ActiveView; networkTab: NetworkSubTab } {
+function parseHashState(): {
+  view: ActiveView;
+  networkTab: NetworkSubTab;
+  docsTab: DocsSubTab;
+} {
   if (typeof window === "undefined") {
-    return { view: "inbox", networkTab: "ports" };
+    return { view: "inbox", networkTab: "ports", docsTab: "pdf-docx" };
   }
   const hash = window.location.hash.replace(/^#/, "").toLowerCase();
-  if (hash === "crypto") return { view: "crypto", networkTab: "ports" };
-  if (hash === "auth") return { view: "auth", networkTab: "ports" };
-  if (hash === "qr") return { view: "qr", networkTab: "ports" };
-  if (hash === "text") return { view: "text", networkTab: "ports" };
-  if (hash === "images") return { view: "images", networkTab: "ports" };
-  if (hash === "media") return { view: "media", networkTab: "ports" };
-  if (hash === "docs") return { view: "docs", networkTab: "ports" };
-  if (hash === "network/lan-drop") return { view: "network", networkTab: "lan-drop" };
-  if (hash === "network") return { view: "network", networkTab: "ports" };
-  if (hash === "jobs") return { view: "jobs", networkTab: "ports" };
-  if (hash === "ai") return { view: "ai", networkTab: "ports" };
-  if (hash === "system") return { view: "system", networkTab: "ports" };
-  return { view: "inbox", networkTab: "ports" };
+  if (hash === "crypto") return { view: "crypto", networkTab: "ports", docsTab: "pdf-docx" };
+  if (hash === "auth") return { view: "auth", networkTab: "ports", docsTab: "pdf-docx" };
+  if (hash === "qr") return { view: "qr", networkTab: "ports", docsTab: "pdf-docx" };
+  if (hash === "text") return { view: "text", networkTab: "ports", docsTab: "pdf-docx" };
+  if (hash === "images") return { view: "images", networkTab: "ports", docsTab: "pdf-docx" };
+  if (hash === "media") return { view: "media", networkTab: "ports", docsTab: "pdf-docx" };
+  if (hash === "docs/md-pdf") return { view: "docs", networkTab: "ports", docsTab: "md-pdf" };
+  if (hash === "docs/markitdown") return { view: "docs", networkTab: "ports", docsTab: "markitdown" };
+  if (hash === "docs/pdf-utils") return { view: "docs", networkTab: "ports", docsTab: "pdf-utils" };
+  if (hash === "docs") return { view: "docs", networkTab: "ports", docsTab: "pdf-docx" };
+  if (hash === "network/lan-drop") return { view: "network", networkTab: "lan-drop", docsTab: "pdf-docx" };
+  if (hash === "network") return { view: "network", networkTab: "ports", docsTab: "pdf-docx" };
+  if (hash === "jobs") return { view: "jobs", networkTab: "ports", docsTab: "pdf-docx" };
+  if (hash === "ai") return { view: "ai", networkTab: "ports", docsTab: "pdf-docx" };
+  if (hash === "system") return { view: "system", networkTab: "ports", docsTab: "pdf-docx" };
+  return { view: "inbox", networkTab: "ports", docsTab: "pdf-docx" };
 }
 
 export function App() {
   const initial = parseHashState();
   const [activeView, setActiveView] = useState<ActiveView>(initial.view);
   const [networkTab, setNetworkTab] = useState<NetworkSubTab>(initial.networkTab);
+  const [docsTab, setDocsTab] = useState<DocsSubTab>(initial.docsTab);
   const { theme, toggleTheme } = useTheme();
 
   useEffect(() => {
@@ -45,6 +53,7 @@ export function App() {
       const next = parseHashState();
       setActiveView(next.view);
       setNetworkTab(next.networkTab);
+      setDocsTab(next.docsTab);
     }
     window.addEventListener("hashchange", handleHashChange);
     return () => window.removeEventListener("hashchange", handleHashChange);
@@ -54,6 +63,13 @@ export function App() {
     setActiveView(view);
     if (view === "network") {
       setNetworkTab(subHash === "lan-drop" ? "lan-drop" : "ports");
+    }
+    if (view === "docs") {
+      if (subHash === "md-pdf" || subHash === "markitdown" || subHash === "pdf-utils") {
+        setDocsTab(subHash);
+      } else {
+        setDocsTab("pdf-docx");
+      }
     }
     if (typeof window !== "undefined") {
       const targetHash = subHash ? `#${view}/${subHash}` : `#${view}`;
@@ -79,6 +95,12 @@ export function App() {
         selectView("media");
       } else if (toolId === "pdf-docx") {
         selectView("docs");
+      } else if (toolId === "md-to-pdf") {
+        selectView("docs", "md-pdf");
+      } else if (toolId === "markitdown-rs") {
+        selectView("docs", "markitdown");
+      } else if (toolId === "pdf-utils") {
+        selectView("docs", "pdf-utils");
       } else if (toolId === "port-inspector") {
         selectView("network", undefined);
       } else if (toolId === "lan-drop") {
@@ -109,7 +131,7 @@ export function App() {
         {activeView === "text" && <DevTextPage />}
         {activeView === "images" && <ImageToolsPage />}
         {activeView === "media" && <MediaPage />}
-        {activeView === "docs" && <DocsPage />}
+        {activeView === "docs" && <DocsPage initialSubTab={docsTab} />}
         {activeView === "network" && <NetworkPage initialSubTab={networkTab} />}
         {activeView === "jobs" && <JobsPage />}
         {activeView === "ai" && <AiSettingsPage />}
