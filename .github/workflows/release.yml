@@ -1,0 +1,71 @@
+name: Release DevBox
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows Single Binary (x86_64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install and build frontend (web/dist)
+        run: |
+          npm --prefix web install
+          npm --prefix web run build
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Run workspace tests
+        run: cargo test --workspace --locked
+
+      - name: Build single-binary release
+        run: cargo build --release --locked
+
+      - name: Package release binary and SHA256 checksum
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-release | Out-Null
+          Copy-Item "target\release\devbox.exe" "dist-release\devbox-windows-x86_64.exe" -Force
+          $hash = (Get-FileHash "dist-release\devbox-windows-x86_64.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  devbox-windows-x86_64.exe" | Out-File -FilePath "dist-release\SHA256SUMS.txt" -Encoding ascii
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          name: DevBox ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: |
+            dist-release/devbox-windows-x86_64.exe
+            dist-release/SHA256SUMS.txt

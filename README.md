@@ -23,13 +23,19 @@ Backend Rust (Axum + Tokio)
    └── Temp Storage        : Penyimpanan sementara + pembersihan otomatis
 ```
 
-## Prasyarat Lingkungan (Bertahap Sesuai Fase)
+## Prasyarat Lingkungan (Build dari Source)
 
-- **Wajib:** Rust toolchain (`rustup`, `cargo`, `clippy`, `rustfmt`)
-- **Opsional (untuk tool orkestrator):**
-  - `yt-dlp` & `ffmpeg` — download/konversi media
-  - `pandoc` & LibreOffice (`soffice`): konversi dokumen (PDF ke DOCX, dll.)
-  - `tesseract`: OCR gambar/PDF scan (opsional)
+- **Wajib untuk build:**
+  - Rust toolchain (`rustup`, `cargo`, `clippy`, `rustfmt`)
+  - Node.js 22+ & `npm` (untuk build frontend `web/dist` sebelum di-embed ke binary)
+- **Opsional (untuk tool orkestrator eksternal):**
+  - `yt-dlp` & `ffmpeg`: download/konversi media (`Media` & `Discovery Inbox`)
+  - `pandoc` & LibreOffice (`soffice`): konversi dokumen (`PDF <-> DOCX`)
+  - `typst`: typesetting `Markdown -> PDF`
+  - `markitdown`: Python CLI untuk format ekstra seperti `.pptx` (`Docs -> MarkItDown`)
+  - `tesseract`: OCR lokal (`Specialist -> Local OCR`)
+
+*(Catatan: untuk pengguna Windows yang hanya ingin langsung pakai tanpa compile, cukup unduh `devbox-windows-x86_64.exe` dari halaman **GitHub Releases**.)*
 
 ## Menjalankan DevBox (Global CLI & Lokal)
 
