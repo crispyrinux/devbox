@@ -11,7 +11,7 @@ use crate::system::cli_paths::ResolvedCommand;
 use crate::tools::docs::pdf_to_docx::sanitize_doc_stem;
 
 pub const REALESRGAN_INSTALL_HINT: &str =
-    "Download Windows ZIP from https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan/releases, extract it, then set the folder in System & Tools -> Real-ESRGAN";
+    "Download realesrgan-ncnn-vulkan-20220424-windows.zip (43 MB, includes models/) from https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0, extract it, then set the folder in System & Tools -> Real-ESRGAN";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum UpscaleModel {

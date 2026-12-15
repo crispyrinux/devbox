@@ -44,7 +44,7 @@ const UPSCALE_MODELS: Array<{ id: UpscaleModel; label: string; detail: string }>
 ];
 
 const REALESRGAN_RELEASES_URL =
-  "https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan/releases";
+  "https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0";
 
 async function createDemoLogoPngFile(): Promise<File> {
   const canvas = document.createElement("canvas");
@@ -534,8 +534,17 @@ export function VectorizePanel() {
                   Real-ESRGAN binary was found, but its models/ subfolder is empty or missing.
                 </p>
                 <p className="font-mono text-[11px]">
-                  Make sure the extracted folder contains the models/ directory with .param and .bin model files alongside realesrgan-ncnn-vulkan.exe.
+                  Note: v0.2.0 in Real-ESRGAN-ncnn-vulkan (2 MB) omits models/. Download realesrgan-ncnn-vulkan-20220424-windows.zip (43 MB) from github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0 which bundles models/.
                 </p>
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={() => void copyText("esr_url_models", REALESRGAN_RELEASES_URL)}
+                    className="wb-btn-secondary text-xs font-mono min-h-[44px]"
+                  >
+                    {copiedId === "esr_url_models" ? "Copied v0.2.5.0 URL" : "Copy v0.2.5.0 Releases URL"}
+                  </button>
+                </div>
               </div>
             )}
 
