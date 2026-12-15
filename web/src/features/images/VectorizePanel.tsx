@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { StatusTag } from "../../components/StatusTag";
+import { PreprocessStudio } from "./PreprocessStudio";
 import {
   cancelJob,
   enqueueImageUpscale,
@@ -11,6 +12,7 @@ import {
 import type {
   ImageCapabilities,
   JobRecord,
+  PreprocessResponse,
   RefineSvgResponse,
   SvgRefineMode,
   UpscaleModel,
@@ -90,7 +92,14 @@ export function VectorizePanel() {
   const [file, setFile] = useState<File | null>(null);
   const [dropActive, setDropActive] = useState(false);
 
-  // Step 1: Optional Real-ESRGAN AI Upscale state
+  // Step 1: Pure-Rust Preprocess Studio state
+  const [preprocessResult, setPreprocessResult] =
+    useState<PreprocessResponse | null>(null);
+  const [preprocessSourceJobId, setPreprocessSourceJobId] = useState<
+    string | null
+  >(null);
+
+  // Step 2: Optional Real-ESRGAN AI Upscale state
   const [upscaleModel, setUpscaleModel] = useState<UpscaleModel>(
     "realesrgan-x4plus-anime"
   );
@@ -99,7 +108,7 @@ export function VectorizePanel() {
   const [upscaleJob, setUpscaleJob] = useState<JobRecord | null>(null);
   const [upscaleError, setUpscaleError] = useState<string | null>(null);
 
-  // Step 2: Pure-Rust vtracer state
+  // Step 3: Pure-Rust vtracer state
   const [preset, setPreset] = useState<VectorizePreset>("logo");
   const [colorPrecision, setColorPrecision] = useState<number>(6);
   const [filterSpeckle, setFilterSpeckle] = useState<number>(4);
@@ -107,6 +116,12 @@ export function VectorizePanel() {
 
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<VectorizeResponse | null>(null);
+  const [tracedSourcePreviewUrl, setTracedSourcePreviewUrl] = useState<
+    string | null
+  >(null);
+  const [tracedSourceLabel, setTracedSourceLabel] = useState<string>(
+    "Original Raster"
+  );
   const [error, setError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -196,9 +211,12 @@ export function VectorizePanel() {
     closeSse();
     const demo = await createDemoLogoPngFile();
     setFile(demo);
+    setPreprocessResult(null);
+    setPreprocessSourceJobId(null);
     setUpscaleJob(null);
     setUpscaleError(null);
     setResult(null);
+    setTracedSourcePreviewUrl(null);
     setAiResult(null);
     setError(null);
     setAiError(null);
@@ -207,9 +225,12 @@ export function VectorizePanel() {
   function handleClear() {
     closeSse();
     setFile(null);
+    setPreprocessResult(null);
+    setPreprocessSourceJobId(null);
     setUpscaleJob(null);
     setUpscaleError(null);
     setResult(null);
+    setTracedSourcePreviewUrl(null);
     setAiResult(null);
     setError(null);
     setAiError(null);
@@ -238,8 +259,8 @@ export function VectorizePanel() {
     }
   }
 
-  async function handleRunUpscale() {
-    if (!file) {
+  async function handleRunUpscale(sourcePreprocessId?: string) {
+    if (!sourcePreprocessId && !file) {
       setUpscaleError("Drop or select a PNG, JPEG, or WebP image first.");
       return;
     }
@@ -248,10 +269,14 @@ export function VectorizePanel() {
     setUpscaleError(null);
     setUpscaleJob(null);
     try {
-      const record = await enqueueImageUpscale(file, {
-        model: upscaleModel,
-        scale: upscaleScale,
-      });
+      const record = await enqueueImageUpscale(
+        sourcePreprocessId ? null : file,
+        {
+          model: upscaleModel,
+          scale: upscaleScale,
+          sourcePreprocessId,
+        }
+      );
       setUpscaleJob(record);
 
       const es = new EventSource(`/api/jobs/${encodeURIComponent(record.id)}/events`);
@@ -298,8 +323,13 @@ export function VectorizePanel() {
     }
   }
 
-  async function runVectorize(sourceJobId?: string) {
-    if (!sourceJobId && !file) {
+  async function runVectorize(source?: {
+    sourceJobId?: string;
+    sourcePreprocessId?: string;
+  }) {
+    const sourceJobId = source?.sourceJobId;
+    const sourcePreprocessId = source?.sourcePreprocessId;
+    if (!sourceJobId && !sourcePreprocessId && !file) {
       setError("Drop or select a PNG, JPEG, or WebP image first.");
       return;
     }
@@ -308,14 +338,28 @@ export function VectorizePanel() {
     setAiResult(null);
     setAiError(null);
     try {
-      const res = await vectorizeImage(sourceJobId ? null : file, {
-        preset,
-        colorPrecision,
-        filterSpeckle,
-        maxTraceDim,
-        sourceJobId,
-      });
+      const res = await vectorizeImage(
+        sourceJobId || sourcePreprocessId ? null : file,
+        {
+          preset,
+          colorPrecision,
+          filterSpeckle,
+          maxTraceDim,
+          sourceJobId,
+          sourcePreprocessId,
+        }
+      );
       setResult(res);
+      if (sourcePreprocessId && preprocessResult?.id === sourcePreprocessId) {
+        setTracedSourcePreviewUrl(preprocessResult.preview_url);
+        setTracedSourceLabel("Preprocessed Clean PNG");
+      } else if (sourceJobId && hdPreviewUrl) {
+        setTracedSourcePreviewUrl(hdPreviewUrl);
+        setTracedSourceLabel("AI Enhanced HD PNG");
+      } else {
+        setTracedSourcePreviewUrl(sourcePreviewUrl);
+        setTracedSourceLabel("Original Raster");
+      }
     } catch (err) {
       setResult(null);
       setError(err instanceof Error ? err.message : "Vectorization failed.");
@@ -326,7 +370,11 @@ export function VectorizePanel() {
 
   async function handleVectorize(e: FormEvent) {
     e.preventDefault();
-    await runVectorize();
+    if (preprocessResult) {
+      await runVectorize({ sourcePreprocessId: preprocessResult.id });
+    } else {
+      await runVectorize();
+    }
   }
 
   async function handleRefineAi(e: FormEvent) {
@@ -371,6 +419,7 @@ export function VectorizePanel() {
     <div className="space-y-5">
       <section className="wb-panel p-4 sm:p-5 space-y-2.5">
         <div className="flex flex-wrap items-center gap-2">
+          <StatusTag tone="ok" label="PURE RUST PREPROCESS" />
           <StatusTag tone="ok" label="PURE RUST VTRACER" />
           <StatusTag
             tone={caps?.realesrgan_available ? "ok" : "neutral"}
@@ -388,7 +437,7 @@ export function VectorizePanel() {
           />
         </div>
         <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-          Optional local GPU AI upscale (Real-ESRGAN) followed by pure-Rust SVG tracing (vtracer) and opt-in AI SVG cleanup or React TSX conversion.
+          Crop regions, knock out dark backdrops, and quantize 3D cloth shading into flat solid colors in Rust before optional GPU AI upscale (Real-ESRGAN) and pure-Rust SVG tracing (vtracer).
         </p>
       </section>
 
@@ -410,6 +459,8 @@ export function VectorizePanel() {
             );
             if (dropped) {
               setFile(dropped);
+              setPreprocessResult(null);
+              setPreprocessSourceJobId(null);
               setError(null);
               setUpscaleError(null);
             }
@@ -457,6 +508,8 @@ export function VectorizePanel() {
             onChange={(e) => {
               const f = e.target.files?.[0] ?? null;
               setFile(f);
+              setPreprocessResult(null);
+              setPreprocessSourceJobId(null);
               setError(null);
               setUpscaleError(null);
             }}
@@ -473,7 +526,37 @@ export function VectorizePanel() {
           )}
         </div>
 
-        {/* Step 1: Optional Real-ESRGAN AI Enhance HD */}
+        <PreprocessStudio
+          file={file}
+          sourceImageUrl={
+            preprocessSourceJobId && hdPreviewUrl
+              ? hdPreviewUrl
+              : sourcePreviewUrl
+          }
+          sourceJobId={preprocessSourceJobId}
+          activeSourceLabel={
+            preprocessSourceJobId
+              ? "AI Enhanced HD Output"
+              : file
+                ? file.name
+                : "No file loaded"
+          }
+          onResetSourceToOriginal={() => {
+            setPreprocessSourceJobId(null);
+            setPreprocessResult(null);
+          }}
+          result={preprocessResult}
+          onResultChange={setPreprocessResult}
+          onSendToUpscale={(preId) => void handleRunUpscale(preId)}
+          onSendToVectorize={(preId) =>
+            void runVectorize({ sourcePreprocessId: preId })
+          }
+          upscaleBusy={upscaleBusy}
+          vectorizeBusy={busy}
+          realesrganAvailable={Boolean(caps?.realesrgan_available)}
+        />
+
+        {/* Step 2: Optional Real-ESRGAN AI Enhance HD */}
         <div
           className="rounded-[4px] border p-3.5 space-y-3"
           style={{
@@ -484,10 +567,10 @@ export function VectorizePanel() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-xs font-semibold uppercase tracking-wider">
-                Step 1 (Optional): Local AI Enhance / Upscale HD (Real-ESRGAN)
+                Step 2 (Optional): Local AI Enhance / Upscale HD (Real-ESRGAN)
               </h2>
               <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-                Sharpen low-resolution logos or blurry illustrations locally on GPU before tracing into SVG.
+                Sharpen low-resolution logos or cropped regions locally on GPU before quantizing or tracing into SVG.
               </p>
             </div>
             {caps && caps.realesrgan_models.length > 0 && (
@@ -628,8 +711,20 @@ export function VectorizePanel() {
               onClick={() => void handleRunUpscale()}
               className="wb-btn-secondary text-xs min-h-[44px]"
             >
-              {upscaleBusy ? "Upscaling on GPU..." : "Run AI Enhance HD"}
+              {upscaleBusy ? "Upscaling on GPU..." : "Run AI Enhance HD (Original)"}
             </button>
+            {preprocessResult && (
+              <button
+                type="button"
+                disabled={upscaleBusy}
+                onClick={() => void handleRunUpscale(preprocessResult.id)}
+                className="wb-btn-secondary text-xs min-h-[44px]"
+              >
+                {upscaleBusy
+                  ? "Upscaling Clean PNG..."
+                  : "Run AI Enhance HD (Clean PNG)"}
+              </button>
+            )}
             {upscaleBusy && upscaleJob && (
               <button
                 type="button"
@@ -677,10 +772,22 @@ export function VectorizePanel() {
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => void runVectorize(upscaleJob.id)}
+                      onClick={() =>
+                        void runVectorize({ sourceJobId: upscaleJob.id })
+                      }
                       className="wb-btn-primary text-xs min-h-[44px]"
                     >
                       {busy ? "Tracing HD..." : "Use HD Output for Vectorize -> SVG"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPreprocessSourceJobId(upscaleJob.id);
+                        setPreprocessResult(null);
+                      }}
+                      className="wb-btn-secondary text-xs min-h-[44px]"
+                    >
+                      Load HD into Preprocess Studio
                     </button>
                     <a
                       href={`/api/jobs/${encodeURIComponent(upscaleJob.id)}/download`}
@@ -716,10 +823,10 @@ export function VectorizePanel() {
         </div>
       </section>
 
-      {/* Step 2: Pure-Rust vtracer Vectorize */}
+      {/* Step 3: Pure-Rust vtracer Vectorize */}
       <form onSubmit={handleVectorize} className="wb-panel p-4 sm:p-5 space-y-4" noValidate>
         <h2 className="text-xs font-semibold uppercase tracking-wider">
-          Step 2: Trace Image to Scalable SVG Code (Pure Rust vtracer)
+          Step 3: Trace Image to Scalable SVG Code (Pure Rust vtracer)
         </h2>
 
         <div className="space-y-2">
@@ -802,13 +909,27 @@ export function VectorizePanel() {
           </label>
         </div>
 
-        <div className="flex justify-end">
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {preprocessResult && (
+            <button
+              type="button"
+              disabled={busy || !file}
+              onClick={() => void runVectorize()}
+              className="wb-btn-secondary text-xs min-h-[44px]"
+            >
+              Trace Raw Original Instead
+            </button>
+          )}
           <button
             type="submit"
             disabled={busy}
             className="wb-btn-primary min-h-[44px]"
           >
-            {busy ? "Tracing SVG..." : "Vectorize to SVG"}
+            {busy
+              ? "Tracing SVG..."
+              : preprocessResult
+                ? "Vectorize Clean PNG to SVG"
+                : "Vectorize to SVG"}
           </button>
         </div>
 
@@ -860,13 +981,13 @@ export function VectorizePanel() {
                 }}
               >
                 <span className="font-mono text-xs uppercase" style={{ color: "var(--text-secondary)" }}>
-                  Original Raster ({result.source_width}x{result.source_height})
+                  {tracedSourceLabel} ({result.source_width}x{result.source_height})
                 </span>
-                {(hdPreviewUrl || sourcePreviewUrl) && (
+                {(tracedSourcePreviewUrl || hdPreviewUrl || sourcePreviewUrl) && (
                   <div className="flex h-56 items-center justify-center overflow-hidden rounded-[4px] border p-2" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}>
                     <img
-                      src={hdPreviewUrl ?? sourcePreviewUrl ?? ""}
-                      alt="Original source raster"
+                      src={tracedSourcePreviewUrl ?? hdPreviewUrl ?? sourcePreviewUrl ?? ""}
+                      alt="Traced input raster"
                       className="max-h-full max-w-full object-contain"
                     />
                   </div>
@@ -914,11 +1035,11 @@ export function VectorizePanel() {
             </details>
           </section>
 
-          {/* Step 3: Opt-in AI SVG Refinement */}
+          {/* Step 4: Opt-in AI SVG Refinement */}
           <form onSubmit={handleRefineAi} className="wb-panel p-4 sm:p-5 space-y-4">
             <div>
               <h3 className="text-sm font-semibold uppercase tracking-wide">
-                Step 3 (Optional): Refine or Edit SVG with AI Layer
+                Step 4 (Optional): Refine or Edit SVG with AI Layer
               </h3>
               <p className="mt-0.5 text-xs" style={{ color: "var(--text-secondary)" }}>
                 Send the traced SVG code (max 128 KiB) to your configured AI backend (#ai) to clean paths, convert to a React TSX component, or apply custom color/shape edits.

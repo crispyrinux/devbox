@@ -34,6 +34,9 @@ import type {
   HashResponse,
   HashTextPayload,
   ImageCapabilities,
+  KnockoutMode,
+  CropRect,
+  PreprocessResponse,
   InboxListResponse,
   InboxMediaCapabilities,
   InspectCertResponse,
@@ -1043,17 +1046,69 @@ export function fetchImageCapabilities(): Promise<ImageCapabilities> {
   return requestJson<ImageCapabilities>("/api/tools/images/capabilities");
 }
 
+export async function preprocessImage(
+  file: File | null,
+  opts: {
+    sourceJobId?: string;
+    sourcePreprocessId?: string;
+    crop?: CropRect | null;
+    knockoutMode: KnockoutMode;
+    knockoutColor?: string;
+    knockoutTolerance: number;
+    knockoutEdgeOnly: boolean;
+    smoothRadius: number;
+    quantizeColors: number | null;
+  }
+): Promise<PreprocessResponse> {
+  const form = new FormData();
+  form.append("knockout_mode", opts.knockoutMode);
+  if (opts.knockoutMode === "pick_color" && opts.knockoutColor) {
+    form.append("knockout_color", opts.knockoutColor);
+  }
+  form.append("knockout_tolerance", String(opts.knockoutTolerance));
+  form.append("knockout_edge_only", opts.knockoutEdgeOnly ? "true" : "false");
+  form.append("smooth_radius", String(opts.smoothRadius));
+  form.append(
+    "quantize_colors",
+    opts.quantizeColors === null ? "off" : String(opts.quantizeColors)
+  );
+  if (opts.crop) {
+    form.append("crop_x", String(opts.crop.x));
+    form.append("crop_y", String(opts.crop.y));
+    form.append("crop_w", String(opts.crop.width));
+    form.append("crop_h", String(opts.crop.height));
+  }
+  if (opts.sourcePreprocessId) {
+    form.append("source_preprocess_id", opts.sourcePreprocessId);
+  } else if (opts.sourceJobId) {
+    form.append("source_job_id", opts.sourceJobId);
+  } else if (file) {
+    form.append("file", file);
+  }
+
+  const response = await fetch("/api/tools/images/preprocess", {
+    method: "POST",
+    body: form,
+  });
+  return parseResponse<PreprocessResponse>(response);
+}
+
 export async function enqueueImageUpscale(
-  file: File,
+  file: File | null,
   opts: {
     model: UpscaleModel;
     scale: 2 | 3 | 4;
+    sourcePreprocessId?: string;
   }
 ): Promise<JobRecord> {
   const form = new FormData();
   form.append("model", opts.model);
   form.append("scale", String(opts.scale));
-  form.append("file", file);
+  if (opts.sourcePreprocessId) {
+    form.append("source_preprocess_id", opts.sourcePreprocessId);
+  } else if (file) {
+    form.append("file", file);
+  }
   const response = await fetch("/api/tools/images/upscale", {
     method: "POST",
     body: form,
@@ -1069,6 +1124,7 @@ export async function vectorizeImage(
     filterSpeckle?: number;
     maxTraceDim?: number;
     sourceJobId?: string;
+    sourcePreprocessId?: string;
   }
 ): Promise<VectorizeResponse> {
   const form = new FormData();
@@ -1082,10 +1138,12 @@ export async function vectorizeImage(
   if (opts.maxTraceDim !== undefined) {
     form.append("max_trace_dim", String(opts.maxTraceDim));
   }
-  if (opts.sourceJobId) {
+  if (opts.sourcePreprocessId) {
+    form.append("source_preprocess_id", opts.sourcePreprocessId);
+  } else if (opts.sourceJobId) {
     form.append("source_job_id", opts.sourceJobId);
   }
-  if (file) {
+  if (file && !opts.sourcePreprocessId && !opts.sourceJobId) {
     form.append("file", file);
   }
 

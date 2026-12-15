@@ -1,6 +1,6 @@
 use std::io::ErrorKind;
 
-use axum::extract::{Multipart, Path, State};
+use axum::extract::{Multipart, Path, Query, State};
 use axum::http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE};
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::IntoResponse;
@@ -22,6 +22,10 @@ use crate::upload::validate_magic_bytes;
 use super::pixel_code::{
     generate_pixel_code, PixelCodeFormat, PixelCodeOptions, PixelCodeResponse, PixelResizeFilter,
 };
+use super::preprocess::{
+    parse_hex_rgb, preprocess_image_bytes, resolve_preprocess_download, save_preprocess_output,
+    CropRect, KnockoutMode, PreprocessOptions, PreprocessResponse,
+};
 use super::process::{
     process_batch_with_limits, InputImage, OutputImageFormat, ProcessOptions, ProcessedItemReport,
     ALLOWED_IMAGE_MIMES,
@@ -40,12 +44,19 @@ use super::vectorize::{
 
 #[derive(Debug, Serialize)]
 pub struct ImageCapabilities {
+    pub preprocess_available: bool,
     pub vtracer_available: bool,
     pub realesrgan_available: bool,
     pub realesrgan_version: Option<String>,
     pub realesrgan_models: Vec<String>,
     pub realesrgan_install_hint: &'static str,
     pub ai_backend: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct InlineDownloadQuery {
+    #[serde(default)]
+    pub inline: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -283,6 +294,7 @@ pub async fn capabilities_handler(State(state): State<AppState>) -> Json<ImageCa
         .unwrap_or_else(|_| "none".to_string());
 
     Json(ImageCapabilities {
+        preprocess_available: true,
         vtracer_available: true,
         realesrgan_available: realesrgan_version.is_some(),
         realesrgan_version,
@@ -290,6 +302,227 @@ pub async fn capabilities_handler(State(state): State<AppState>) -> Json<ImageCa
         realesrgan_install_hint: REALESRGAN_INSTALL_HINT,
         ai_backend,
     })
+}
+
+fn parse_bool_flag(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "true" | "1" | "yes" | "on"
+    )
+}
+
+pub async fn preprocess_image_handler(
+    State(state): State<AppState>,
+    mut multipart: Multipart,
+) -> Result<Json<PreprocessResponse>, AppError> {
+    let prefs = get_preferences(&state.db).await?;
+    let max_bytes = prefs.max_image_upload_bytes();
+
+    let mut uploaded: Option<(String, Vec<u8>)> = None;
+    let mut source_job_id: Option<String> = None;
+    let mut source_preprocess_id: Option<String> = None;
+    let mut crop_x: Option<u32> = None;
+    let mut crop_y: Option<u32> = None;
+    let mut crop_w: Option<u32> = None;
+    let mut crop_h: Option<u32> = None;
+    let mut opts = PreprocessOptions::default();
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|err| AppError::Validation(format!("Invalid multipart payload: {err}")))?
+    {
+        let name = field.name().unwrap_or_default().to_string();
+        if name == "file" || field.file_name().is_some() {
+            let filename = field
+                .file_name()
+                .map(str::to_string)
+                .unwrap_or_else(|| "image.png".to_string());
+            let bytes = field
+                .bytes()
+                .await
+                .map_err(|err| AppError::Validation(format!("Failed reading upload: {err}")))?;
+            if bytes.is_empty() {
+                return Err(AppError::Validation("Uploaded image is empty.".to_string()));
+            }
+            if bytes.len() > max_bytes {
+                return Err(AppError::Validation(format!(
+                    "Image exceeds {} MiB limit (adjustable in System & Tools -> Configure).",
+                    max_bytes / (1024 * 1024)
+                )));
+            }
+            let raw = bytes.to_vec();
+            validate_magic_bytes(&raw, &ALLOWED_IMAGE_MIMES)?;
+            uploaded = Some((filename, raw));
+            continue;
+        }
+
+        let text = field
+            .text()
+            .await
+            .map_err(|err| AppError::Validation(format!("Invalid field '{name}': {err}")))?;
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match name.as_str() {
+            "source_job_id" => source_job_id = Some(trimmed.to_string()),
+            "source_preprocess_id" => source_preprocess_id = Some(trimmed.to_string()),
+            "crop_x" => {
+                crop_x = Some(trimmed.parse::<u32>().map_err(|_| {
+                    AppError::Validation("crop_x must be a non-negative integer.".to_string())
+                })?);
+            }
+            "crop_y" => {
+                crop_y = Some(trimmed.parse::<u32>().map_err(|_| {
+                    AppError::Validation("crop_y must be a non-negative integer.".to_string())
+                })?);
+            }
+            "crop_w" => {
+                crop_w = Some(trimmed.parse::<u32>().map_err(|_| {
+                    AppError::Validation("crop_w must be a positive integer.".to_string())
+                })?);
+            }
+            "crop_h" => {
+                crop_h = Some(trimmed.parse::<u32>().map_err(|_| {
+                    AppError::Validation("crop_h must be a positive integer.".to_string())
+                })?);
+            }
+            "knockout_mode" => opts.knockout_mode = KnockoutMode::from_form_str(trimmed)?,
+            "knockout_color" => opts.knockout_rgb = Some(parse_hex_rgb(trimmed)?),
+            "knockout_tolerance" => {
+                opts.knockout_tolerance = trimmed.parse::<u8>().map_err(|_| {
+                    AppError::Validation("knockout_tolerance must be 0..=100.".to_string())
+                })?;
+            }
+            "knockout_edge_only" => opts.knockout_edge_only = parse_bool_flag(trimmed),
+            "smooth_radius" => {
+                opts.smooth_radius = trimmed.parse::<u8>().map_err(|_| {
+                    AppError::Validation("smooth_radius must be 0..=3.".to_string())
+                })?;
+            }
+            "quantize_colors" => {
+                let lower = trimmed.to_ascii_lowercase();
+                if lower == "0" || lower == "off" || lower == "none" {
+                    opts.quantize_colors = None;
+                } else {
+                    let k = trimmed.parse::<u8>().map_err(|_| {
+                        AppError::Validation(
+                            "quantize_colors must be off (0) or an integer (2..=16).".to_string(),
+                        )
+                    })?;
+                    opts.quantize_colors = Some(k);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    opts.crop = match (crop_x, crop_y, crop_w, crop_h) {
+        (Some(x), Some(y), Some(width), Some(height)) => Some(CropRect {
+            x,
+            y,
+            width,
+            height,
+        }),
+        (None, None, None, None) => None,
+        _ => {
+            return Err(AppError::Validation(
+                "Provide all four crop fields (crop_x, crop_y, crop_w, crop_h) or none."
+                    .to_string(),
+            ));
+        }
+    };
+    opts.validate()?;
+
+    let temp_dir = state.temp.root().to_path_buf();
+    let (filename, bytes) = if let Some(pair) = uploaded {
+        pair
+    } else if let Some(pre_id) = source_preprocess_id {
+        let (path, pre_name) = resolve_preprocess_download(&temp_dir, &pre_id)?;
+        let raw = tokio::fs::read(&path).await?;
+        if raw.len() > max_bytes {
+            return Err(AppError::Validation(format!(
+                "Preprocessed image exceeds {} MiB limit.",
+                max_bytes / (1024 * 1024)
+            )));
+        }
+        validate_magic_bytes(&raw, &ALLOWED_IMAGE_MIMES)?;
+        (pre_name, raw)
+    } else if let Some(job_id) = source_job_id {
+        let (path, job_filename, _mime) = state.jobs.resolve_download(&job_id).await?;
+        let raw = tokio::fs::read(&path).await?;
+        if raw.len() > max_bytes {
+            return Err(AppError::Validation(format!(
+                "Upscaled job output exceeds {} MiB limit.",
+                max_bytes / (1024 * 1024)
+            )));
+        }
+        validate_magic_bytes(&raw, &ALLOWED_IMAGE_MIMES)?;
+        (job_filename, raw)
+    } else {
+        return Err(AppError::Validation(
+            "Upload a PNG, JPEG, or WebP image (or pass source_job_id / source_preprocess_id) to preprocess."
+                .to_string(),
+        ));
+    };
+
+    let filename_for_task = filename.clone();
+    let (out, id, download_filename) = tokio::task::spawn_blocking(move || {
+        let out = preprocess_image_bytes(&bytes, opts)?;
+        let (id, dl_name) = save_preprocess_output(&temp_dir, &filename_for_task, &out.png_bytes)?;
+        Ok::<_, AppError>((out, id, dl_name))
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("preprocess worker panicked: {err}")))??;
+
+    let download_url = format!("/api/tools/images/preprocess/download/{id}");
+    let preview_url = format!("{download_url}?inline=true");
+
+    Ok(Json(PreprocessResponse {
+        id,
+        filename,
+        source_width: out.source_width,
+        source_height: out.source_height,
+        output_width: out.output_width,
+        output_height: out.output_height,
+        knockout_mode: opts.knockout_mode.as_str().to_string(),
+        removed_bg_pixels: out.removed_bg_pixels,
+        detected_bg_hex: out.detected_bg_hex,
+        smooth_radius: opts.smooth_radius,
+        quantize_colors: opts.quantize_colors,
+        palette: out.palette,
+        byte_size: out.png_bytes.len(),
+        duration_ms: out.duration_ms,
+        download_filename,
+        preview_url,
+        download_url,
+    }))
+}
+
+pub async fn download_preprocess_png(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<InlineDownloadQuery>,
+) -> Result<impl IntoResponse, AppError> {
+    let temp_dir = state.temp.root().to_path_buf();
+    let (path, filename) = resolve_preprocess_download(&temp_dir, &id)?;
+    let bytes = tokio::fs::read(&path).await?;
+
+    let disposition_kind = if query.inline { "inline" } else { "attachment" };
+    let disposition_str = format!("{disposition_kind}; filename=\"{filename}\"");
+    let content_disposition = HeaderValue::from_str(&disposition_str)
+        .unwrap_or_else(|_| HeaderValue::from_static("attachment"));
+
+    Ok((
+        StatusCode::OK,
+        [
+            (CONTENT_TYPE, HeaderValue::from_static("image/png")),
+            (CONTENT_DISPOSITION, content_disposition),
+            (CACHE_CONTROL, HeaderValue::from_static("no-store")),
+        ],
+        bytes,
+    ))
 }
 
 pub async fn upscale_image_handler(
@@ -300,6 +533,7 @@ pub async fn upscale_image_handler(
     let max_bytes = prefs.max_image_upload_bytes();
 
     let mut uploaded: Option<(String, &'static str, Vec<u8>)> = None;
+    let mut source_preprocess_id: Option<String> = None;
     let mut model = UpscaleModel::default();
     let mut scale: u8 = 4;
 
@@ -347,6 +581,7 @@ pub async fn upscale_image_handler(
             continue;
         }
         match name.as_str() {
+            "source_preprocess_id" => source_preprocess_id = Some(trimmed.to_string()),
             "model" => model = UpscaleModel::from_form_str(trimmed)?,
             "scale" => {
                 scale = trimmed
@@ -357,9 +592,26 @@ pub async fn upscale_image_handler(
         }
     }
 
-    let (filename, ext, bytes) = uploaded.ok_or_else(|| {
-        AppError::Validation("Upload a PNG, JPEG, or WebP image to upscale.".to_string())
-    })?;
+    let (filename, ext, bytes) = if let Some(triple) = uploaded {
+        triple
+    } else if let Some(pre_id) = source_preprocess_id {
+        let temp_dir = state.temp.root().to_path_buf();
+        let (path, pre_name) = resolve_preprocess_download(&temp_dir, &pre_id)?;
+        let raw = tokio::fs::read(&path).await?;
+        if raw.len() > max_bytes {
+            return Err(AppError::Validation(format!(
+                "Preprocessed image exceeds {} MiB limit (adjustable in System & Tools -> Configure).",
+                max_bytes / (1024 * 1024)
+            )));
+        }
+        validate_magic_bytes(&raw, &ALLOWED_IMAGE_MIMES)?;
+        (pre_name, "png", raw)
+    } else {
+        return Err(AppError::Validation(
+            "Upload a PNG, JPEG, or WebP image (or pass source_preprocess_id) to upscale."
+                .to_string(),
+        ));
+    };
     let validated_scale = model.validate_scale(scale)?;
 
     let esr_cmd = resolve_cli(&state.db, "realesrgan-ncnn-vulkan").await;
@@ -410,6 +662,7 @@ pub async fn vectorize_image_handler(
 
     let mut uploaded: Option<(String, Vec<u8>)> = None;
     let mut source_job_id: Option<String> = None;
+    let mut source_preprocess_id: Option<String> = None;
     let mut opts = VectorizeOptions::default();
 
     while let Some(field) = multipart
@@ -452,6 +705,7 @@ pub async fn vectorize_image_handler(
         }
         match name.as_str() {
             "source_job_id" => source_job_id = Some(trimmed.to_string()),
+            "source_preprocess_id" => source_preprocess_id = Some(trimmed.to_string()),
             "preset" => opts.preset = VectorizePreset::from_form_str(trimmed)?,
             "color_precision" => {
                 opts.color_precision = Some(trimmed.parse::<i32>().map_err(|_| {
@@ -488,8 +742,20 @@ pub async fn vectorize_image_handler(
         }
     }
 
+    let temp_dir = state.temp.root().to_path_buf();
     let (filename, bytes) = if let Some(pair) = uploaded {
         pair
+    } else if let Some(pre_id) = source_preprocess_id {
+        let (path, pre_name) = resolve_preprocess_download(&temp_dir, &pre_id)?;
+        let raw = tokio::fs::read(&path).await?;
+        if raw.len() > max_bytes {
+            return Err(AppError::Validation(format!(
+                "Preprocessed image exceeds {} MiB limit (adjustable in System & Tools -> Configure).",
+                max_bytes / (1024 * 1024)
+            )));
+        }
+        validate_magic_bytes(&raw, &ALLOWED_IMAGE_MIMES)?;
+        (pre_name, raw)
     } else if let Some(job_id) = source_job_id {
         let (path, job_filename, _mime) = state.jobs.resolve_download(&job_id).await?;
         let raw = tokio::fs::read(&path).await?;
@@ -503,12 +769,12 @@ pub async fn vectorize_image_handler(
         (job_filename, raw)
     } else {
         return Err(AppError::Validation(
-            "Upload a PNG, JPEG, or WebP image (or pass source_job_id) to vectorize.".to_string(),
+            "Upload a PNG, JPEG, or WebP image (or pass source_job_id / source_preprocess_id) to vectorize."
+                .to_string(),
         ));
     };
     opts.validate()?;
 
-    let temp_dir = state.temp.root().to_path_buf();
     let filename_for_task = filename.clone();
     let (res, id, download_filename) = tokio::task::spawn_blocking(move || {
         let out = vectorize_image_bytes(&bytes, opts)?;

@@ -1,0 +1,895 @@
+use std::collections::{HashMap, VecDeque};
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use image::imageops::FilterType;
+use image::{DynamicImage, GenericImageView, ImageFormat, Rgba, RgbaImage};
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::error::AppError;
+use crate::tools::docs::pdf_to_docx::sanitize_doc_stem;
+
+pub const PREPROCESS_DIR_PREFIX: &str = "devbox_pre_";
+pub const MIN_QUANTIZE_COLORS: u8 = 2;
+pub const MAX_QUANTIZE_COLORS: u8 = 16;
+pub const MAX_SMOOTH_RADIUS: u8 = 3;
+pub const MAX_KNOCKOUT_TOLERANCE: u8 = 100;
+const MAX_SMOOTH_WORK_DIM: u32 = 2048;
+const MAX_KMEANS_SAMPLES: usize = 24_000;
+const KMEANS_ITERATIONS: usize = 12;
+const MAX_RGB_DISTANCE: f64 = 441.672_955_930_063_7;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CropRect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KnockoutMode {
+    #[default]
+    None,
+    AutoCorners,
+    PickColor,
+}
+
+impl KnockoutMode {
+    pub fn from_form_str(raw: &str) -> Result<Self, AppError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "none" | "off" => Ok(Self::None),
+            "auto_corners" | "auto" | "corners" => Ok(Self::AutoCorners),
+            "pick_color" | "pick" | "color" => Ok(Self::PickColor),
+            other => Err(AppError::Validation(format!(
+                "unsupported knockout_mode '{other}'; expected none, auto_corners, or pick_color"
+            ))),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::AutoCorners => "auto_corners",
+            Self::PickColor => "pick_color",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreprocessOptions {
+    pub crop: Option<CropRect>,
+    pub knockout_mode: KnockoutMode,
+    pub knockout_rgb: Option<[u8; 3]>,
+    pub knockout_tolerance: u8,
+    pub knockout_edge_only: bool,
+    pub smooth_radius: u8,
+    pub quantize_colors: Option<u8>,
+}
+
+impl Default for PreprocessOptions {
+    fn default() -> Self {
+        Self {
+            crop: None,
+            knockout_mode: KnockoutMode::None,
+            knockout_rgb: None,
+            knockout_tolerance: 18,
+            knockout_edge_only: true,
+            smooth_radius: 1,
+            quantize_colors: Some(6),
+        }
+    }
+}
+
+impl PreprocessOptions {
+    pub fn validate(&self) -> Result<(), AppError> {
+        if let Some(rect) = self.crop {
+            if rect.width == 0 || rect.height == 0 {
+                return Err(AppError::Validation(
+                    "Crop width and height must both be > 0.".to_string(),
+                ));
+            }
+        }
+        if self.knockout_tolerance > MAX_KNOCKOUT_TOLERANCE {
+            return Err(AppError::Validation(format!(
+                "knockout_tolerance must be between 0 and {MAX_KNOCKOUT_TOLERANCE}."
+            )));
+        }
+        if self.knockout_mode == KnockoutMode::PickColor && self.knockout_rgb.is_none() {
+            return Err(AppError::Validation(
+                "knockout_color (#RRGGBB) is required when knockout_mode is pick_color."
+                    .to_string(),
+            ));
+        }
+        if self.smooth_radius > MAX_SMOOTH_RADIUS {
+            return Err(AppError::Validation(format!(
+                "smooth_radius must be between 0 and {MAX_SMOOTH_RADIUS}."
+            )));
+        }
+        if let Some(k) = self.quantize_colors {
+            if !(MIN_QUANTIZE_COLORS..=MAX_QUANTIZE_COLORS).contains(&k) {
+                return Err(AppError::Validation(format!(
+                    "quantize_colors must be between {MIN_QUANTIZE_COLORS} and {MAX_QUANTIZE_COLORS}."
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PaletteSwatch {
+    pub hex: String,
+    pub percent: f32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PreprocessResponse {
+    pub id: String,
+    pub filename: String,
+    pub source_width: u32,
+    pub source_height: u32,
+    pub output_width: u32,
+    pub output_height: u32,
+    pub knockout_mode: String,
+    pub removed_bg_pixels: u64,
+    pub detected_bg_hex: Option<String>,
+    pub smooth_radius: u8,
+    pub quantize_colors: Option<u8>,
+    pub palette: Vec<PaletteSwatch>,
+    pub byte_size: usize,
+    pub duration_ms: u64,
+    pub download_filename: String,
+    pub preview_url: String,
+    pub download_url: String,
+}
+
+pub struct PreprocessOutput {
+    pub source_width: u32,
+    pub source_height: u32,
+    pub output_width: u32,
+    pub output_height: u32,
+    pub removed_bg_pixels: u64,
+    pub detected_bg_hex: Option<String>,
+    pub palette: Vec<PaletteSwatch>,
+    pub png_bytes: Vec<u8>,
+    pub duration_ms: u64,
+}
+
+pub fn parse_hex_rgb(raw: &str) -> Result<[u8; 3], AppError> {
+    let hex = raw.trim().strip_prefix('#').unwrap_or(raw.trim());
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(AppError::Validation(format!(
+            "Invalid hex color '{raw}'. Expected #RRGGBB."
+        )));
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16)
+        .map_err(|_| AppError::Validation(format!("Invalid red channel in '{raw}'.")))?;
+    let g = u8::from_str_radix(&hex[2..4], 16)
+        .map_err(|_| AppError::Validation(format!("Invalid green channel in '{raw}'.")))?;
+    let b = u8::from_str_radix(&hex[4..6], 16)
+        .map_err(|_| AppError::Validation(format!("Invalid blue channel in '{raw}'.")))?;
+    Ok([r, g, b])
+}
+
+pub fn format_rgb_hex(rgb: [u8; 3]) -> String {
+    format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2])
+}
+
+pub fn preprocess_image_bytes(
+    bytes: &[u8],
+    opts: PreprocessOptions,
+) -> Result<PreprocessOutput, AppError> {
+    opts.validate()?;
+    let started = Instant::now();
+
+    let decoded = image::load_from_memory(bytes)
+        .map_err(|err| AppError::Validation(format!("Failed decoding image: {err}")))?;
+    let (source_width, source_height) = decoded.dimensions();
+    if source_width == 0 || source_height == 0 {
+        return Err(AppError::Validation(
+            "Image has zero width or height.".to_string(),
+        ));
+    }
+
+    let cropped = match opts.crop {
+        Some(rect) => {
+            let right = rect.x.checked_add(rect.width).ok_or_else(|| {
+                AppError::Validation("Crop horizontal bounds overflow.".to_string())
+            })?;
+            let bottom = rect.y.checked_add(rect.height).ok_or_else(|| {
+                AppError::Validation("Crop vertical bounds overflow.".to_string())
+            })?;
+            if right > source_width || bottom > source_height {
+                return Err(AppError::Validation(format!(
+                    "Crop rectangle ({}, {}, {}x{}) exceeds image dimensions ({source_width}x{source_height}).",
+                    rect.x, rect.y, rect.width, rect.height
+                )));
+            }
+            decoded.crop_imm(rect.x, rect.y, rect.width, rect.height)
+        }
+        None => decoded,
+    };
+
+    // Cap working dimensions when median smoothing is enabled so large 4K inputs stay interactive.
+    let working = if opts.smooth_radius > 0
+        && (cropped.width() > MAX_SMOOTH_WORK_DIM || cropped.height() > MAX_SMOOTH_WORK_DIM)
+    {
+        cropped.resize(
+            MAX_SMOOTH_WORK_DIM,
+            MAX_SMOOTH_WORK_DIM,
+            FilterType::Lanczos3,
+        )
+    } else {
+        cropped
+    };
+
+    let mut rgba = working.to_rgba8();
+
+    let (removed_bg_pixels, detected_bg_hex) = match opts.knockout_mode {
+        KnockoutMode::None => (0, None),
+        KnockoutMode::AutoCorners => {
+            let seed = detect_corner_backdrop(&rgba);
+            let removed = apply_backdrop_knockout(
+                &mut rgba,
+                seed,
+                opts.knockout_tolerance,
+                opts.knockout_edge_only,
+            );
+            (removed, Some(format_rgb_hex(seed)))
+        }
+        KnockoutMode::PickColor => {
+            let seed = opts.knockout_rgb.ok_or_else(|| {
+                AppError::Validation(
+                    "knockout_color (#RRGGBB) is required when knockout_mode is pick_color."
+                        .to_string(),
+                )
+            })?;
+            let removed = apply_backdrop_knockout(
+                &mut rgba,
+                seed,
+                opts.knockout_tolerance,
+                opts.knockout_edge_only,
+            );
+            (removed, Some(format_rgb_hex(seed)))
+        }
+    };
+
+    if opts.smooth_radius > 0 {
+        rgba = median_filter_rgba(&rgba, opts.smooth_radius);
+    }
+
+    let palette = match opts.quantize_colors {
+        Some(k) => quantize_rgba_kmeans(&mut rgba, k),
+        None => extract_dominant_palette(&rgba, 8),
+    };
+
+    let (output_width, output_height) = rgba.dimensions();
+    let mut png_cursor = Cursor::new(Vec::new());
+    DynamicImage::ImageRgba8(rgba)
+        .write_to(&mut png_cursor, ImageFormat::Png)
+        .map_err(|err| AppError::Internal(format!("Failed encoding preprocessed PNG: {err}")))?;
+
+    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+    Ok(PreprocessOutput {
+        source_width,
+        source_height,
+        output_width,
+        output_height,
+        removed_bg_pixels,
+        detected_bg_hex,
+        palette,
+        png_bytes: png_cursor.into_inner(),
+        duration_ms,
+    })
+}
+
+fn color_dist_sq(a: [u8; 3], b: [u8; 3]) -> u32 {
+    let dr = i32::from(a[0]) - i32::from(b[0]);
+    let dg = i32::from(a[1]) - i32::from(b[1]);
+    let db = i32::from(a[2]) - i32::from(b[2]);
+    (dr * dr + dg * dg + db * db) as u32
+}
+
+fn detect_corner_backdrop(img: &RgbaImage) -> [u8; 3] {
+    let (w, h) = img.dimensions();
+    let patch_w = w.min(3);
+    let patch_h = h.min(3);
+    let origins = [
+        (0, 0),
+        (w.saturating_sub(patch_w), 0),
+        (0, h.saturating_sub(patch_h)),
+        (w.saturating_sub(patch_w), h.saturating_sub(patch_h)),
+    ];
+
+    let mut samples = [[0_u8; 3]; 4];
+    for (idx, (ox, oy)) in origins.iter().enumerate() {
+        let mut sum_r = 0_u64;
+        let mut sum_g = 0_u64;
+        let mut sum_b = 0_u64;
+        let mut count = 0_u64;
+        for dy in 0..patch_h {
+            for dx in 0..patch_w {
+                let px = img.get_pixel(ox + dx, oy + dy).0;
+                if px[3] > 0 {
+                    sum_r += u64::from(px[0]);
+                    sum_g += u64::from(px[1]);
+                    sum_b += u64::from(px[2]);
+                    count += 1;
+                }
+            }
+        }
+        if let (Some(r), Some(g), Some(b)) = (
+            sum_r.checked_div(count),
+            sum_g.checked_div(count),
+            sum_b.checked_div(count),
+        ) {
+            samples[idx] = [r as u8, g as u8, b as u8];
+        }
+    }
+
+    // Pick the geometric medoid of the 4 corners so one corner touching artwork does not skew detection.
+    let mut best_idx = 0;
+    let mut best_cost = u64::MAX;
+    for i in 0..4 {
+        let mut cost = 0_u64;
+        for j in 0..4 {
+            cost += u64::from(color_dist_sq(samples[i], samples[j]));
+        }
+        if cost < best_cost {
+            best_cost = cost;
+            best_idx = i;
+        }
+    }
+    samples[best_idx]
+}
+
+fn tolerance_to_dist_sq(tolerance: u8) -> u32 {
+    let dist = (f64::from(tolerance) / 100.0) * MAX_RGB_DISTANCE;
+    (dist * dist).round() as u32
+}
+
+fn apply_backdrop_knockout(
+    img: &mut RgbaImage,
+    seed: [u8; 3],
+    tolerance: u8,
+    edge_only: bool,
+) -> u64 {
+    let (w, h) = img.dimensions();
+    let max_dist_sq = tolerance_to_dist_sq(tolerance);
+
+    if !edge_only {
+        let mut removed = 0_u64;
+        for px in img.pixels_mut() {
+            if px.0[3] > 0 && color_dist_sq([px.0[0], px.0[1], px.0[2]], seed) <= max_dist_sq {
+                *px = Rgba([0, 0, 0, 0]);
+                removed += 1;
+            }
+        }
+        return removed;
+    }
+
+    let total = (w as usize).saturating_mul(h as usize);
+    let mut visited = vec![false; total];
+    let mut queue = VecDeque::new();
+
+    let mut try_enqueue = |x: u32, y: u32, img: &RgbaImage, visited: &mut [bool]| {
+        let idx = (y as usize) * (w as usize) + (x as usize);
+        if visited[idx] {
+            return;
+        }
+        let px = img.get_pixel(x, y).0;
+        let matches = px[3] == 0 || color_dist_sq([px[0], px[1], px[2]], seed) <= max_dist_sq;
+        if matches {
+            visited[idx] = true;
+            queue.push_back((x, y));
+        }
+    };
+
+    for x in 0..w {
+        try_enqueue(x, 0, img, &mut visited);
+        if h > 1 {
+            try_enqueue(x, h - 1, img, &mut visited);
+        }
+    }
+    for y in 1..h.saturating_sub(1) {
+        try_enqueue(0, y, img, &mut visited);
+        if w > 1 {
+            try_enqueue(w - 1, y, img, &mut visited);
+        }
+    }
+
+    let mut removed = 0_u64;
+    while let Some((x, y)) = queue.pop_front() {
+        let px = img.get_pixel_mut(x, y);
+        if px.0[3] > 0 {
+            *px = Rgba([0, 0, 0, 0]);
+            removed += 1;
+        }
+
+        let neighbors = [
+            x.checked_sub(1).map(|nx| (nx, y)),
+            (x + 1 < w).then_some((x + 1, y)),
+            y.checked_sub(1).map(|ny| (x, ny)),
+            (y + 1 < h).then_some((x, y + 1)),
+        ];
+        for (nx, ny) in neighbors.into_iter().flatten() {
+            let idx = (ny as usize) * (w as usize) + (nx as usize);
+            if visited[idx] {
+                continue;
+            }
+            let npx = img.get_pixel(nx, ny).0;
+            if npx[3] == 0 || color_dist_sq([npx[0], npx[1], npx[2]], seed) <= max_dist_sq {
+                visited[idx] = true;
+                queue.push_back((nx, ny));
+            }
+        }
+    }
+
+    removed
+}
+
+fn median_filter_rgba(src: &RgbaImage, radius: u8) -> RgbaImage {
+    let (w, h) = src.dimensions();
+    let r = i32::from(radius.min(MAX_SMOOTH_RADIUS));
+    let src_raw = src.as_raw();
+    let w_usize = w as usize;
+    let row_bytes = w_usize * 4;
+    let mut out_raw = vec![0_u8; src_raw.len()];
+
+    out_raw
+        .par_chunks_mut(row_bytes)
+        .enumerate()
+        .for_each(|(y_usize, out_row)| {
+            let y = y_usize as i32;
+            let y_min = (y - r).max(0);
+            let y_max = (y + r).min(h as i32 - 1);
+
+            // Stack-allocated buffers fit up to radius=3 (7x7 = 49 samples) with zero heap allocations.
+            let mut rs = [0_u8; 49];
+            let mut gs = [0_u8; 49];
+            let mut bs = [0_u8; 49];
+
+            for x_usize in 0..w_usize {
+                let base = y_usize * row_bytes + x_usize * 4;
+                let alpha = src_raw[base + 3];
+                if alpha < 128 {
+                    out_row[x_usize * 4..x_usize * 4 + 4].copy_from_slice(&src_raw[base..base + 4]);
+                    continue;
+                }
+
+                let x = x_usize as i32;
+                let x_min = (x - r).max(0);
+                let x_max = (x + r).min(w as i32 - 1);
+                let mut count = 0_usize;
+
+                for ny in y_min..=y_max {
+                    let row_offset = (ny as usize) * row_bytes;
+                    for nx in x_min..=x_max {
+                        let idx = row_offset + (nx as usize) * 4;
+                        if src_raw[idx + 3] >= 128 {
+                            rs[count] = src_raw[idx];
+                            gs[count] = src_raw[idx + 1];
+                            bs[count] = src_raw[idx + 2];
+                            count += 1;
+                        }
+                    }
+                }
+
+                if count == 0 {
+                    out_row[x_usize * 4..x_usize * 4 + 4].copy_from_slice(&src_raw[base..base + 4]);
+                    continue;
+                }
+
+                let mid = count / 2;
+                let (_, med_r, _) = rs[..count].select_nth_unstable(mid);
+                let (_, med_g, _) = gs[..count].select_nth_unstable(mid);
+                let (_, med_b, _) = bs[..count].select_nth_unstable(mid);
+
+                let dst = x_usize * 4;
+                out_row[dst] = *med_r;
+                out_row[dst + 1] = *med_g;
+                out_row[dst + 2] = *med_b;
+                out_row[dst + 3] = alpha;
+            }
+        });
+
+    RgbaImage::from_raw(w, h, out_raw).unwrap_or_else(|| src.clone())
+}
+
+fn quantize_rgba_kmeans(img: &mut RgbaImage, k: u8) -> Vec<PaletteSwatch> {
+    let target_k = usize::from(k.clamp(MIN_QUANTIZE_COLORS, MAX_QUANTIZE_COLORS));
+    let raw = img.as_raw();
+    let total_pixels = raw.len() / 4;
+    let stride = (total_pixels / MAX_KMEANS_SAMPLES).max(1);
+
+    let mut samples: Vec<[u8; 3]> = Vec::with_capacity(MAX_KMEANS_SAMPLES.min(total_pixels));
+    for i in (0..total_pixels).step_by(stride) {
+        let base = i * 4;
+        if raw[base + 3] >= 128 {
+            samples.push([raw[base], raw[base + 1], raw[base + 2]]);
+        }
+    }
+
+    if samples.is_empty() {
+        return Vec::new();
+    }
+
+    // Deterministic farthest-first seeding preserves distinct small accents (badges, gold text).
+    let mut centroids = seed_centroids_farthest_first(&samples, target_k);
+    let actual_k = centroids.len();
+
+    for _ in 0..KMEANS_ITERATIONS {
+        let mut sums = vec![[0_u64; 3]; actual_k];
+        let mut counts = vec![0_u64; actual_k];
+
+        for &px in &samples {
+            let idx = nearest_centroid_idx(px, &centroids);
+            sums[idx][0] += u64::from(px[0]);
+            sums[idx][1] += u64::from(px[1]);
+            sums[idx][2] += u64::from(px[2]);
+            counts[idx] += 1;
+        }
+
+        let mut moved = false;
+        for i in 0..actual_k {
+            let c = counts[i];
+            if let (Some(r), Some(g), Some(b)) = (
+                sums[i][0].checked_div(c),
+                sums[i][1].checked_div(c),
+                sums[i][2].checked_div(c),
+            ) {
+                let next = [r as u8, g as u8, b as u8];
+                if next != centroids[i] {
+                    centroids[i] = next;
+                    moved = true;
+                }
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
+
+    let mut cluster_counts = vec![0_u64; actual_k];
+    let mut opaque_total = 0_u64;
+    for px in img.pixels_mut() {
+        if px.0[3] < 128 {
+            px.0[3] = 0;
+            continue;
+        }
+        let idx = nearest_centroid_idx([px.0[0], px.0[1], px.0[2]], &centroids);
+        let c = centroids[idx];
+        *px = Rgba([c[0], c[1], c[2], 255]);
+        cluster_counts[idx] += 1;
+        opaque_total += 1;
+    }
+
+    build_palette_swatches(&centroids, &cluster_counts, opaque_total)
+}
+
+fn seed_centroids_farthest_first(samples: &[[u8; 3]], target_k: usize) -> Vec<[u8; 3]> {
+    let mut sum_r = 0_u64;
+    let mut sum_g = 0_u64;
+    let mut sum_b = 0_u64;
+    for &px in samples {
+        sum_r += u64::from(px[0]);
+        sum_g += u64::from(px[1]);
+        sum_b += u64::from(px[2]);
+    }
+    let count = samples.len() as u64;
+    let mean = [
+        (sum_r / count) as u8,
+        (sum_g / count) as u8,
+        (sum_b / count) as u8,
+    ];
+
+    let mut first = samples[0];
+    let mut first_dist = u32::MAX;
+    for &px in samples {
+        let d = color_dist_sq(px, mean);
+        if d < first_dist {
+            first_dist = d;
+            first = px;
+        }
+    }
+
+    let mut centroids = Vec::with_capacity(target_k);
+    centroids.push(first);
+    let mut min_dists: Vec<u32> = samples.iter().map(|&p| color_dist_sq(p, first)).collect();
+
+    while centroids.len() < target_k {
+        let mut farthest_idx = None;
+        let mut farthest_dist = 0_u32;
+        for (idx, &d) in min_dists.iter().enumerate() {
+            if d > farthest_dist {
+                farthest_dist = d;
+                farthest_idx = Some(idx);
+            }
+        }
+        let Some(chosen_idx) = farthest_idx else {
+            break;
+        };
+        let next_c = samples[chosen_idx];
+        centroids.push(next_c);
+        for (idx, &px) in samples.iter().enumerate() {
+            let d = color_dist_sq(px, next_c);
+            if d < min_dists[idx] {
+                min_dists[idx] = d;
+            }
+        }
+    }
+
+    centroids
+}
+
+fn nearest_centroid_idx(px: [u8; 3], centroids: &[[u8; 3]]) -> usize {
+    let mut best_idx = 0;
+    let mut best_dist = u32::MAX;
+    for (idx, &c) in centroids.iter().enumerate() {
+        let d = color_dist_sq(px, c);
+        if d < best_dist {
+            best_dist = d;
+            best_idx = idx;
+        }
+    }
+    best_idx
+}
+
+fn build_palette_swatches(
+    centroids: &[[u8; 3]],
+    counts: &[u64],
+    opaque_total: u64,
+) -> Vec<PaletteSwatch> {
+    if opaque_total == 0 {
+        return Vec::new();
+    }
+    let mut merged: HashMap<[u8; 3], u64> = HashMap::new();
+    for (&c, &cnt) in centroids.iter().zip(counts.iter()) {
+        if cnt > 0 {
+            *merged.entry(c).or_insert(0) += cnt;
+        }
+    }
+    let mut pairs: Vec<([u8; 3], u64)> = merged.into_iter().collect();
+    pairs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    pairs
+        .into_iter()
+        .map(|(rgb, cnt)| {
+            let pct = ((cnt as f64 / opaque_total as f64) * 1000.0).round() / 10.0;
+            PaletteSwatch {
+                hex: format_rgb_hex(rgb),
+                percent: pct as f32,
+            }
+        })
+        .collect()
+}
+
+fn extract_dominant_palette(img: &RgbaImage, limit: usize) -> Vec<PaletteSwatch> {
+    let mut buckets: HashMap<u16, (u64, u64, u64, u64)> = HashMap::new();
+    let mut opaque_total = 0_u64;
+
+    for px in img.pixels() {
+        if px.0[3] < 128 {
+            continue;
+        }
+        opaque_total += 1;
+        let key = (u16::from(px.0[0] >> 4) << 8)
+            | (u16::from(px.0[1] >> 4) << 4)
+            | u16::from(px.0[2] >> 4);
+        let entry = buckets.entry(key).or_insert((0, 0, 0, 0));
+        entry.0 += 1;
+        entry.1 += u64::from(px.0[0]);
+        entry.2 += u64::from(px.0[1]);
+        entry.3 += u64::from(px.0[2]);
+    }
+
+    if opaque_total == 0 {
+        return Vec::new();
+    }
+
+    let mut ranked: Vec<(u64, [u8; 3])> = buckets
+        .into_values()
+        .map(|(cnt, sr, sg, sb)| (cnt, [(sr / cnt) as u8, (sg / cnt) as u8, (sb / cnt) as u8]))
+        .collect();
+    ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+
+    ranked
+        .into_iter()
+        .take(limit)
+        .map(|(cnt, rgb)| {
+            let pct = ((cnt as f64 / opaque_total as f64) * 1000.0).round() / 10.0;
+            PaletteSwatch {
+                hex: format_rgb_hex(rgb),
+                percent: pct as f32,
+            }
+        })
+        .collect()
+}
+
+pub fn save_preprocess_output(
+    temp_dir: &Path,
+    original_filename: &str,
+    png_bytes: &[u8],
+) -> Result<(String, String), AppError> {
+    let id = Uuid::new_v4().to_string();
+    let scoped = temp_dir.join(format!("{PREPROCESS_DIR_PREFIX}{id}"));
+    std::fs::create_dir_all(&scoped)?;
+
+    let stem = sanitize_doc_stem(original_filename, "preprocessed");
+    let download_filename = format!("{stem}_clean.png");
+    std::fs::write(scoped.join(&download_filename), png_bytes)?;
+    Ok((id, download_filename))
+}
+
+pub fn resolve_preprocess_download(
+    temp_dir: &Path,
+    id: &str,
+) -> Result<(PathBuf, String), AppError> {
+    let parsed = Uuid::parse_str(id.trim())
+        .map_err(|_| AppError::Validation("Invalid preprocess ID (expected UUID).".to_string()))?;
+    let scoped = temp_dir.join(format!("{PREPROCESS_DIR_PREFIX}{parsed}"));
+    if !scoped.is_dir() {
+        return Err(AppError::NotFound(format!(
+            "Preprocessed image '{parsed}' was not found or has expired."
+        )));
+    }
+
+    for entry in std::fs::read_dir(&scoped)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("png") {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            return Ok((path, name));
+        }
+    }
+
+    Err(AppError::NotFound(format!(
+        "Preprocessed PNG file for '{parsed}' is missing."
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{Rgb, RgbImage};
+    use tempfile::tempdir;
+
+    fn encode_rgb_png(img: &RgbImage) -> Vec<u8> {
+        let mut cursor = Cursor::new(Vec::new());
+        DynamicImage::ImageRgb8(img.clone())
+            .write_to(&mut cursor, ImageFormat::Png)
+            .expect("encode png");
+        cursor.into_inner()
+    }
+
+    #[test]
+    fn crop_and_edge_knockout_preserve_interior_dark_island() {
+        // Dark backdrop (#101010) around a red jersey square containing a dark interior island (#101010).
+        let mut img = RgbImage::from_pixel(60, 60, Rgb([16, 16, 16]));
+        for y in 10..50 {
+            for x in 10..50 {
+                img.put_pixel(x, y, Rgb([200, 30, 30]));
+            }
+        }
+        for y in 24..36 {
+            for x in 24..36 {
+                img.put_pixel(x, y, Rgb([16, 16, 16]));
+            }
+        }
+
+        let png = encode_rgb_png(&img);
+        let out = preprocess_image_bytes(
+            &png,
+            PreprocessOptions {
+                crop: Some(CropRect {
+                    x: 4,
+                    y: 4,
+                    width: 52,
+                    height: 52,
+                }),
+                knockout_mode: KnockoutMode::AutoCorners,
+                knockout_rgb: None,
+                knockout_tolerance: 10,
+                knockout_edge_only: true,
+                smooth_radius: 0,
+                quantize_colors: None,
+            },
+        )
+        .expect("preprocess");
+
+        assert_eq!(out.source_width, 60);
+        assert_eq!(out.output_width, 52);
+        assert_eq!(out.output_height, 52);
+        assert_eq!(out.detected_bg_hex.as_deref(), Some("#101010"));
+        assert!(out.removed_bg_pixels > 500);
+
+        let decoded = image::load_from_memory(&out.png_bytes)
+            .expect("decode output")
+            .to_rgba8();
+        // Outer corner must be transparent.
+        assert_eq!(decoded.get_pixel(0, 0).0[3], 0);
+        // Interior dark island (shifted by crop x=4,y=4 -> center at 26,26) must remain opaque.
+        assert_eq!(decoded.get_pixel(26, 26).0[3], 255);
+        // Red body remains opaque.
+        assert_eq!(decoded.get_pixel(12, 12).0[3], 255);
+    }
+
+    #[test]
+    fn smooth_and_quantize_flatten_shaded_gradient_to_k_colors() {
+        let mut img = RgbImage::new(64, 64);
+        for y in 0..64 {
+            for x in 0..64 {
+                if x < 32 {
+                    // Simulated red fabric shading gradient.
+                    let shade = 150 + ((x + y) % 45) as u8;
+                    img.put_pixel(x, y, Rgb([shade, 22, 22]));
+                } else {
+                    // Simulated dark sleeve shading gradient.
+                    let shade = 18 + ((x + y) % 24) as u8;
+                    img.put_pixel(x, y, Rgb([shade, shade, shade]));
+                }
+            }
+        }
+        // Single-pixel noise speckle inside red half.
+        img.put_pixel(10, 10, Rgb([255, 255, 255]));
+
+        let png = encode_rgb_png(&img);
+        let out = preprocess_image_bytes(
+            &png,
+            PreprocessOptions {
+                crop: None,
+                knockout_mode: KnockoutMode::None,
+                knockout_rgb: None,
+                knockout_tolerance: 18,
+                knockout_edge_only: true,
+                smooth_radius: 1,
+                quantize_colors: Some(2),
+            },
+        )
+        .expect("quantize");
+
+        assert_eq!(out.palette.len(), 2);
+        let decoded = image::load_from_memory(&out.png_bytes)
+            .expect("decode")
+            .to_rgba8();
+        let mut unique = std::collections::HashSet::new();
+        for px in decoded.pixels() {
+            unique.insert(px.0);
+        }
+        assert_eq!(unique.len(), 2);
+        // White speckle at (10,10) should be eliminated by median filter + quantization.
+        assert_ne!(decoded.get_pixel(10, 10).0, [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn validates_options_hex_and_uuid_download_isolation() {
+        assert_eq!(parse_hex_rgb("#9a3412").expect("hex"), [154, 52, 18]);
+        assert!(parse_hex_rgb("not-a-color").is_err());
+
+        let bad_opts = PreprocessOptions {
+            quantize_colors: Some(1),
+            ..PreprocessOptions::default()
+        };
+        assert!(matches!(bad_opts.validate(), Err(AppError::Validation(_))));
+
+        let dir = tempdir().expect("tempdir");
+        let (id, name) = save_preprocess_output(dir.path(), "../jersey.jpg", b"png-bytes")
+            .expect("save preprocess");
+        assert!(name.ends_with("_clean.png"));
+        let (resolved_path, resolved_name) =
+            resolve_preprocess_download(dir.path(), &id).expect("resolve");
+        assert_eq!(resolved_name, name);
+        assert!(resolved_path.exists());
+
+        assert!(matches!(
+            resolve_preprocess_download(dir.path(), "../etc/passwd"),
+            Err(AppError::Validation(_))
+        ));
+    }
+}

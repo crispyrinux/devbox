@@ -922,12 +922,47 @@ export interface MarkdownQaResponse {
 }
 
 export interface ImageCapabilities {
+  preprocess_available?: boolean;
   vtracer_available: boolean;
   realesrgan_available: boolean;
   realesrgan_version: string | null;
   realesrgan_models: string[];
   realesrgan_install_hint: string;
   ai_backend: string;
+}
+
+export type KnockoutMode = "none" | "auto_corners" | "pick_color";
+
+export interface CropRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface PaletteSwatch {
+  hex: string;
+  percent: number;
+}
+
+export interface PreprocessResponse {
+  id: string;
+  filename: string;
+  source_width: number;
+  source_height: number;
+  output_width: number;
+  output_height: number;
+  knockout_mode: KnockoutMode;
+  removed_bg_pixels: number;
+  detected_bg_hex: string | null;
+  smooth_radius: number;
+  quantize_colors: number | null;
+  palette: PaletteSwatch[];
+  byte_size: number;
+  duration_ms: number;
+  download_filename: string;
+  preview_url: string;
+  download_url: string;
 }
 
 export type UpscaleModel =

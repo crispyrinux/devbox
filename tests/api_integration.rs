@@ -3621,3 +3621,159 @@ async fn system_logs_list_filter_and_clear_work() {
     assert_eq!(after_status, StatusCode::OK);
     assert_eq!(after_body["counts"]["total"], 0);
 }
+
+#[tokio::test]
+async fn images_preprocess_crop_quantize_and_vectorize_chaining_work() {
+    let (app, _tmp) = setup_test_app().await;
+
+    let (cap_status, caps) =
+        send_json(&app, Method::GET, "/api/tools/images/capabilities", None).await;
+    assert_eq!(cap_status, StatusCode::OK);
+    assert_eq!(caps["preprocess_available"], true);
+
+    let png_bytes = build_test_png(64, 64);
+
+    // Reject partial crop coordinates.
+    let b_bad = "----DevBoxPrepBadCrop";
+    let bad_body = build_multipart_images_body(
+        b_bad,
+        &[("crop_x", "4"), ("crop_y", "4")],
+        &[("jersey.png", &png_bytes)],
+    );
+    let bad_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/images/preprocess")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b_bad}"),
+                )
+                .body(Body::from(bad_body))
+                .expect("bad crop req"),
+        )
+        .await
+        .expect("bad crop resp");
+    assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
+
+    // Valid preprocess: crop 48x40, auto_corners knockout, smooth=1, quantize=4.
+    let b_ok = "----DevBoxPrepOk";
+    let ok_body = build_multipart_images_body(
+        b_ok,
+        &[
+            ("crop_x", "8"),
+            ("crop_y", "10"),
+            ("crop_w", "48"),
+            ("crop_h", "40"),
+            ("knockout_mode", "auto_corners"),
+            ("knockout_tolerance", "12"),
+            ("knockout_edge_only", "true"),
+            ("smooth_radius", "1"),
+            ("quantize_colors", "4"),
+        ],
+        &[("jersey.png", &png_bytes)],
+    );
+    let ok_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/images/preprocess")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b_ok}"),
+                )
+                .body(Body::from(ok_body))
+                .expect("ok prep req"),
+        )
+        .await
+        .expect("ok prep resp");
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+    let prep_json: Value = serde_json::from_slice(
+        &ok_resp
+            .into_body()
+            .collect()
+            .await
+            .expect("collect prep body")
+            .to_bytes(),
+    )
+    .expect("parse prep json");
+
+    let prep_id = prep_json["id"].as_str().expect("prep id");
+    assert_eq!(prep_json["source_width"], 64);
+    assert_eq!(prep_json["output_width"], 48);
+    assert_eq!(prep_json["output_height"], 40);
+    assert!(prep_json["palette"].as_array().is_some());
+
+    // Inline preview download serves PNG with inline disposition.
+    let preview_url = prep_json["preview_url"].as_str().expect("preview_url");
+    let dl_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(preview_url)
+                .body(Body::empty())
+                .expect("dl prep req"),
+        )
+        .await
+        .expect("dl prep resp");
+    assert_eq!(dl_resp.status(), StatusCode::OK);
+    assert_eq!(
+        dl_resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("image/png")
+    );
+    assert!(dl_resp
+        .headers()
+        .get(header::CONTENT_DISPOSITION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .starts_with("inline;"));
+    let dl_bytes = dl_resp
+        .into_body()
+        .collect()
+        .await
+        .expect("collect png")
+        .to_bytes();
+    assert!(dl_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+    // Chain source_preprocess_id directly into /api/tools/images/vectorize without re-uploading file.
+    let b_vec = "----DevBoxVecFromPrep";
+    let vec_body = build_multipart_images_body(
+        b_vec,
+        &[("preset", "logo"), ("source_preprocess_id", prep_id)],
+        &[],
+    );
+    let vec_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/images/vectorize")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b_vec}"),
+                )
+                .body(Body::from(vec_body))
+                .expect("vec from prep req"),
+        )
+        .await
+        .expect("vec from prep resp");
+    assert_eq!(vec_resp.status(), StatusCode::OK);
+    let vec_json: Value = serde_json::from_slice(
+        &vec_resp
+            .into_body()
+            .collect()
+            .await
+            .expect("collect vec body")
+            .to_bytes(),
+    )
+    .expect("parse vec json");
+    assert_eq!(vec_json["source_width"], 48);
+    assert_eq!(vec_json["source_height"], 40);
+    assert!(vec_json["svg"].as_str().unwrap_or("").contains("<svg"));
+}
