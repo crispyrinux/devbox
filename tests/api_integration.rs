@@ -3499,5 +3499,56 @@ async fn images_vectorize_pixel_code_and_ai_svg_refine_work() {
     assert_eq!(ai_status, StatusCode::OK);
     assert!(ai_body["output"].as_str().unwrap_or("").starts_with("<svg"));
 
+    // 5. Real-ESRGAN Upscale validation & missing-binary guardrail
+    let b_up_bad_scale = "----DevBoxUpScaleBad";
+    let up_bad_body = build_multipart_images_body(
+        b_up_bad_scale,
+        &[("model", "realesrgan-x4plus"), ("scale", "2")],
+        &[("logo.png", &png_bytes)],
+    );
+    let up_bad_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/images/upscale")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b_up_bad_scale}"),
+                )
+                .body(Body::from(up_bad_body))
+                .expect("up bad req"),
+        )
+        .await
+        .expect("up bad resp");
+    assert_eq!(up_bad_resp.status(), StatusCode::BAD_REQUEST);
+
+    let b_up_valid = "----DevBoxUpValid";
+    let up_valid_body = build_multipart_images_body(
+        b_up_valid,
+        &[("model", "realesrgan-x4plus-anime"), ("scale", "4")],
+        &[("logo.png", &png_bytes)],
+    );
+    let up_valid_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/images/upscale")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b_up_valid}"),
+                )
+                .body(Body::from(up_valid_body))
+                .expect("up valid req"),
+        )
+        .await
+        .expect("up valid resp");
+    if caps["realesrgan_available"].as_bool().unwrap_or(false) {
+        assert_eq!(up_valid_resp.status(), StatusCode::OK);
+    } else {
+        assert_eq!(up_valid_resp.status(), StatusCode::BAD_GATEWAY);
+    }
+
     mock_task.abort();
 }

@@ -70,6 +70,12 @@ const CLI_SPECS: &[CliSpec] = &[
         role: "Local screenshot & document OCR text extraction",
     },
     CliSpec {
+        name: "Real-ESRGAN",
+        binary: "realesrgan-ncnn-vulkan",
+        args: &["-h"],
+        role: "Local GPU AI image super-resolution (2x-4x HD upscaling)",
+    },
+    CliSpec {
         name: "Antigravity CLI",
         binary: "agy",
         args: &["--version"],
@@ -91,6 +97,15 @@ pub async fn probe_resolved_version(resolved: &ResolvedCommand, args: &[&str]) -
         return None;
     };
     if !output.status.success() {
+        // realesrgan-ncnn-vulkan -h prints usage to stderr and exits non-zero on some builds
+        let stderr_text = String::from_utf8_lossy(&output.stderr);
+        let stdout_text = String::from_utf8_lossy(&output.stdout);
+        if resolved.program.contains("realesrgan")
+            && (stderr_text.contains("realesrgan-ncnn-vulkan")
+                || stdout_text.contains("realesrgan-ncnn-vulkan"))
+        {
+            return Some("ncnn-vulkan ready".to_string());
+        }
         return None;
     }
 

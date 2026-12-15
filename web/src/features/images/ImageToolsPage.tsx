@@ -13,7 +13,7 @@ type ImagesSubTab = "batch" | "vectorize" | "pixel-code";
 
 const IMAGE_TABS: Array<{ id: ImagesSubTab; label: string }> = [
   { id: "batch", label: "Batch Convert & EXIF" },
-  { id: "vectorize", label: "Vectorize (Image -> SVG)" },
+  { id: "vectorize", label: "Enhance & Vectorize (HD -> SVG)" },
   { id: "pixel-code", label: "Pixel-to-Code" },
 ];
 

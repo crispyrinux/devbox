@@ -15,6 +15,7 @@ pub const ALLOWED_CLI_KEYS: &[&str] = &[
     "pandoc",
     "typst",
     "tesseract",
+    "realesrgan-ncnn-vulkan",
     "agy",
 ];
 

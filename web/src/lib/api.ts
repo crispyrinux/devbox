@@ -99,6 +99,7 @@ import type {
   UndoBatchSummary,
   UpdateAiSettingsPayload,
   UpdateItemPayload,
+  UpscaleModel,
   VectorizePreset,
   VectorizeResponse,
   WatermarkPosition,
@@ -1036,13 +1037,32 @@ export function fetchImageCapabilities(): Promise<ImageCapabilities> {
   return requestJson<ImageCapabilities>("/api/tools/images/capabilities");
 }
 
-export async function vectorizeImage(
+export async function enqueueImageUpscale(
   file: File,
+  opts: {
+    model: UpscaleModel;
+    scale: 2 | 3 | 4;
+  }
+): Promise<JobRecord> {
+  const form = new FormData();
+  form.append("model", opts.model);
+  form.append("scale", String(opts.scale));
+  form.append("file", file);
+  const response = await fetch("/api/tools/images/upscale", {
+    method: "POST",
+    body: form,
+  });
+  return parseResponse<JobRecord>(response);
+}
+
+export async function vectorizeImage(
+  file: File | null,
   opts: {
     preset: VectorizePreset;
     colorPrecision?: number;
     filterSpeckle?: number;
     maxTraceDim?: number;
+    sourceJobId?: string;
   }
 ): Promise<VectorizeResponse> {
   const form = new FormData();
@@ -1056,7 +1076,12 @@ export async function vectorizeImage(
   if (opts.maxTraceDim !== undefined) {
     form.append("max_trace_dim", String(opts.maxTraceDim));
   }
-  form.append("file", file);
+  if (opts.sourceJobId) {
+    form.append("source_job_id", opts.sourceJobId);
+  }
+  if (file) {
+    form.append("file", file);
+  }
 
   const response = await fetch("/api/tools/images/vectorize", {
     method: "POST",

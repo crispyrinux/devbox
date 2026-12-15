@@ -1,14 +1,18 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { StatusTag } from "../../components/StatusTag";
 import {
+  cancelJob,
+  enqueueImageUpscale,
   fetchImageCapabilities,
   refineSvgWithAi,
   vectorizeImage,
 } from "../../lib/api";
 import type {
   ImageCapabilities,
+  JobRecord,
   RefineSvgResponse,
   SvgRefineMode,
+  UpscaleModel,
   VectorizePreset,
   VectorizeResponse,
 } from "../../lib/types";
@@ -20,6 +24,27 @@ const PRESETS: Array<{ id: VectorizePreset; label: string; detail: string }> = [
   { id: "photo", label: "Photo / Complex", detail: "Heavy smoothing for gradients" },
 ];
 
+const UPSCALE_MODELS: Array<{ id: UpscaleModel; label: string; detail: string }> = [
+  {
+    id: "realesrgan-x4plus-anime",
+    label: "x4plus-anime (Logos & Illustrations)",
+    detail: "Best sharp edges before SVG tracing (4x)",
+  },
+  {
+    id: "realesrgan-x4plus",
+    label: "x4plus (Photos & General)",
+    detail: "General super-resolution upscaler (4x)",
+  },
+  {
+    id: "realesr-animevideov3",
+    label: "animevideov3 (Fast 2x / 3x / 4x)",
+    detail: "Lightweight model supporting 2x, 3x, and 4x",
+  },
+];
+
+const REALESRGAN_RELEASES_URL =
+  "https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan/releases";
+
 async function createDemoLogoPngFile(): Promise<File> {
   const canvas = document.createElement("canvas");
   canvas.width = 240;
@@ -29,13 +54,11 @@ async function createDemoLogoPngFile(): Promise<File> {
     ctx.fillStyle = "#faf9f5";
     ctx.fillRect(0, 0, 240, 240);
 
-    // Outer dark slate badge
     ctx.fillStyle = "#1c1917";
     ctx.beginPath();
     ctx.roundRect(24, 24, 192, 192, 28);
     ctx.fill();
 
-    // Inner burnt-sienna diamond
     ctx.fillStyle = "#c2410c";
     ctx.beginPath();
     ctx.moveTo(120, 48);
@@ -45,7 +68,6 @@ async function createDemoLogoPngFile(): Promise<File> {
     ctx.closePath();
     ctx.fill();
 
-    // Center cream circle
     ctx.fillStyle = "#faf9f5";
     ctx.beginPath();
     ctx.arc(120, 120, 32, 0, Math.PI * 2);
@@ -60,10 +82,22 @@ async function createDemoLogoPngFile(): Promise<File> {
 
 export function VectorizePanel() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const sseRef = useRef<EventSource | null>(null);
+
   const [caps, setCaps] = useState<ImageCapabilities | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [dropActive, setDropActive] = useState(false);
 
+  // Step 1: Optional Real-ESRGAN AI Upscale state
+  const [upscaleModel, setUpscaleModel] = useState<UpscaleModel>(
+    "realesrgan-x4plus-anime"
+  );
+  const [upscaleScale, setUpscaleScale] = useState<2 | 3 | 4>(4);
+  const [upscaleBusy, setUpscaleBusy] = useState(false);
+  const [upscaleJob, setUpscaleJob] = useState<JobRecord | null>(null);
+  const [upscaleError, setUpscaleError] = useState<string | null>(null);
+
+  // Step 2: Pure-Rust vtracer state
   const [preset, setPreset] = useState<VectorizePreset>("logo");
   const [colorPrecision, setColorPrecision] = useState<number>(6);
   const [filterSpeckle, setFilterSpeckle] = useState<number>(4);
@@ -74,7 +108,7 @@ export function VectorizePanel() {
   const [error, setError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  // Opt-in AI SVG Refine state
+  // Step 3: Opt-in AI SVG Refine state
   const [aiMode, setAiMode] = useState<SvgRefineMode>("cleanup");
   const [aiInstruction, setAiInstruction] = useState<string>("");
   const [aiBusy, setAiBusy] = useState(false);
@@ -92,6 +126,10 @@ export function VectorizePanel() {
       });
     return () => {
       active = false;
+      if (sseRef.current) {
+        sseRef.current.close();
+        sseRef.current = null;
+      }
     };
   }, []);
 
@@ -144,9 +182,19 @@ export function VectorizePanel() {
     }
   }
 
+  function closeSse() {
+    if (sseRef.current) {
+      sseRef.current.close();
+      sseRef.current = null;
+    }
+  }
+
   async function handleLoadDemo() {
+    closeSse();
     const demo = await createDemoLogoPngFile();
     setFile(demo);
+    setUpscaleJob(null);
+    setUpscaleError(null);
     setResult(null);
     setAiResult(null);
     setError(null);
@@ -154,7 +202,10 @@ export function VectorizePanel() {
   }
 
   function handleClear() {
+    closeSse();
     setFile(null);
+    setUpscaleJob(null);
+    setUpscaleError(null);
     setResult(null);
     setAiResult(null);
     setError(null);
@@ -162,9 +213,75 @@ export function VectorizePanel() {
     if (fileInputRef.current) fileInputRef.current.value = "";
   }
 
-  async function handleVectorize(e: FormEvent) {
-    e.preventDefault();
+  function handleSelectUpscaleModel(nextModel: UpscaleModel) {
+    setUpscaleModel(nextModel);
+    if (nextModel !== "realesr-animevideov3") {
+      setUpscaleScale(4);
+    }
+  }
+
+  async function handleRunUpscale() {
     if (!file) {
+      setUpscaleError("Drop or select a PNG, JPEG, or WebP image first.");
+      return;
+    }
+    closeSse();
+    setUpscaleBusy(true);
+    setUpscaleError(null);
+    setUpscaleJob(null);
+    try {
+      const record = await enqueueImageUpscale(file, {
+        model: upscaleModel,
+        scale: upscaleScale,
+      });
+      setUpscaleJob(record);
+
+      const es = new EventSource(`/api/jobs/${encodeURIComponent(record.id)}/events`);
+      sseRef.current = es;
+      es.onmessage = (evt) => {
+        try {
+          const parsed = JSON.parse(evt.data) as { job?: JobRecord };
+          const nextJob = parsed.job;
+          if (!nextJob) return;
+          setUpscaleJob(nextJob);
+          if (
+            nextJob.status === "completed" ||
+            nextJob.status === "failed" ||
+            nextJob.status === "cancelled"
+          ) {
+            closeSse();
+            setUpscaleBusy(false);
+            if (nextJob.status === "failed") {
+              setUpscaleError(nextJob.error_message ?? "Real-ESRGAN job failed.");
+            }
+          }
+        } catch {
+          // Ignore malformed keepalive events
+        }
+      };
+      es.onerror = () => {
+        closeSse();
+        setUpscaleBusy(false);
+      };
+    } catch (err) {
+      setUpscaleBusy(false);
+      setUpscaleError(
+        err instanceof Error ? err.message : "Failed starting AI Enhance job."
+      );
+    }
+  }
+
+  async function handleCancelUpscale() {
+    if (!upscaleJob) return;
+    try {
+      await cancelJob(upscaleJob.id);
+    } catch {
+      // Ignore cancel race
+    }
+  }
+
+  async function runVectorize(sourceJobId?: string) {
+    if (!sourceJobId && !file) {
       setError("Drop or select a PNG, JPEG, or WebP image first.");
       return;
     }
@@ -173,11 +290,12 @@ export function VectorizePanel() {
     setAiResult(null);
     setAiError(null);
     try {
-      const res = await vectorizeImage(file, {
+      const res = await vectorizeImage(sourceJobId ? null : file, {
         preset,
         colorPrecision,
         filterSpeckle,
         maxTraceDim,
+        sourceJobId,
       });
       setResult(res);
     } catch (err) {
@@ -186,6 +304,11 @@ export function VectorizePanel() {
     } finally {
       setBusy(false);
     }
+  }
+
+  async function handleVectorize(e: FormEvent) {
+    e.preventDefault();
+    await runVectorize();
   }
 
   async function handleRefineAi(e: FormEvent) {
@@ -210,23 +333,38 @@ export function VectorizePanel() {
     }
   }
 
+  const hdPreviewUrl =
+    upscaleJob && upscaleJob.status === "completed"
+      ? `/api/jobs/${encodeURIComponent(upscaleJob.id)}/download?inline=true`
+      : null;
+
   return (
     <div className="space-y-5">
       <section className="wb-panel p-4 sm:p-5 space-y-2.5">
         <div className="flex flex-wrap items-center gap-2">
           <StatusTag tone="ok" label="PURE RUST VTRACER" />
-          <StatusTag tone="neutral" label="OFFLINE SVG <PATH>" />
+          <StatusTag
+            tone={caps?.realesrgan_available ? "ok" : "neutral"}
+            label={
+              caps
+                ? caps.realesrgan_available
+                  ? "REAL-ESRGAN: READY"
+                  : "REAL-ESRGAN: NOT INSTALLED"
+                : "REAL-ESRGAN: ..."
+            }
+          />
           <StatusTag
             tone={caps && caps.ai_backend !== "none" ? "ok" : "neutral"}
             label={`AI REFINE: ${caps ? caps.ai_backend.toUpperCase() : "..."}`}
           />
         </div>
         <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-          Trace logos, icons, illustrations, and diagrams into clean scalable SVG vector code locally in Rust, then optionally refine or convert to React TSX using your configured AI Layer.
+          Optional local GPU AI upscale (Real-ESRGAN) followed by pure-Rust SVG tracing (vtracer) and opt-in AI SVG cleanup or React TSX conversion.
         </p>
       </section>
 
-      <form onSubmit={handleVectorize} className="wb-panel p-4 sm:p-5 space-y-4" noValidate>
+      {/* Shared Image Dropzone */}
+      <section className="wb-panel p-4 sm:p-5 space-y-4">
         <div
           onDragOver={(e) => {
             e.preventDefault();
@@ -244,6 +382,7 @@ export function VectorizePanel() {
             if (dropped) {
               setFile(dropped);
               setError(null);
+              setUpscaleError(null);
             }
           }}
           className="rounded-[4px] border p-3.5 space-y-3"
@@ -261,7 +400,7 @@ export function VectorizePanel() {
               className="text-xs font-medium"
               style={{ color: "var(--text-secondary)" }}
             >
-              Drop or select image (PNG / JPEG / WebP)
+              Source image (PNG / JPEG / WebP)
             </label>
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -290,16 +429,220 @@ export function VectorizePanel() {
               const f = e.target.files?.[0] ?? null;
               setFile(f);
               setError(null);
+              setUpscaleError(null);
             }}
             className="block w-full text-sm file:mr-3 file:min-h-[44px] file:rounded-[4px] file:border file:px-3 file:py-2 file:font-medium file:cursor-pointer"
           />
 
           {file && (
-            <p className="font-mono text-xs tabular-nums" style={{ color: "var(--text-secondary)" }}>
+            <p
+              className="font-mono text-xs tabular-nums"
+              style={{ color: "var(--text-secondary)" }}
+            >
               Selected: {file.name} ({(file.size / 1024).toFixed(1)} KB)
             </p>
           )}
         </div>
+
+        {/* Step 1: Optional Real-ESRGAN AI Enhance HD */}
+        <div
+          className="rounded-[4px] border p-3.5 space-y-3"
+          style={{
+            backgroundColor: "var(--bg-elevated)",
+            borderColor: "var(--border-subtle)",
+          }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-xs font-semibold uppercase tracking-wider">
+                Step 1 (Optional): Local AI Enhance / Upscale HD (Real-ESRGAN)
+              </h2>
+              <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                Sharpen low-resolution logos or blurry illustrations locally on GPU before tracing into SVG.
+              </p>
+            </div>
+            {caps && caps.realesrgan_models.length > 0 && (
+              <span
+                className="font-mono text-[11px]"
+                style={{ color: "var(--text-secondary)" }}
+              >
+                Models found: {caps.realesrgan_models.length}
+              </span>
+            )}
+          </div>
+
+          {caps && !caps.realesrgan_available && (
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 rounded-[4px] border p-2.5 text-xs"
+              style={{
+                backgroundColor: "var(--bg-surface)",
+                borderColor: "var(--border-default)",
+              }}
+            >
+              <div className="space-y-0.5 min-w-0">
+                <p className="font-medium">
+                  Real-ESRGAN CLI is not installed yet (Vectorize below still works 100% offline).
+                </p>
+                <p
+                  className="font-mono text-[11px] break-all"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  {caps.realesrgan_install_hint}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void copyText("esr_url", REALESRGAN_RELEASES_URL)}
+                className="wb-btn-secondary shrink-0 text-xs font-mono min-h-[44px]"
+              >
+                {copiedId === "esr_url" ? "Copied URL" : "Copy Releases URL"}
+              </button>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <label className="block space-y-1 sm:col-span-2">
+              <span className="text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
+                Super-Resolution Model
+              </span>
+              <select
+                value={upscaleModel}
+                onChange={(e) =>
+                  handleSelectUpscaleModel(e.target.value as UpscaleModel)
+                }
+                className="wb-input w-full font-mono text-xs min-h-[44px]"
+              >
+                {UPSCALE_MODELS.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
+                Scale Factor
+              </span>
+              <select
+                value={upscaleScale}
+                onChange={(e) =>
+                  setUpscaleScale(Number(e.target.value) as 2 | 3 | 4)
+                }
+                disabled={upscaleModel !== "realesr-animevideov3"}
+                className="wb-input w-full font-mono text-xs min-h-[44px]"
+              >
+                {upscaleModel === "realesr-animevideov3" && (
+                  <>
+                    <option value={2}>2x</option>
+                    <option value={3}>3x</option>
+                  </>
+                )}
+                <option value={4}>4x (Native)</option>
+              </select>
+            </label>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={upscaleBusy || !file}
+              onClick={() => void handleRunUpscale()}
+              className="wb-btn-secondary text-xs min-h-[44px]"
+            >
+              {upscaleBusy ? "Upscaling on GPU..." : "Run AI Enhance HD"}
+            </button>
+            {upscaleBusy && upscaleJob && (
+              <button
+                type="button"
+                onClick={() => void handleCancelUpscale()}
+                className="wb-btn-secondary text-xs min-h-[44px]"
+                style={{ color: "var(--status-err)" }}
+              >
+                Cancel Job
+              </button>
+            )}
+          </div>
+
+          {upscaleJob && (
+            <div
+              className="rounded-[4px] border p-3 space-y-2.5"
+              style={{
+                backgroundColor: "var(--bg-surface)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-xs tabular-nums">
+                <span>
+                  Job {upscaleJob.status.toUpperCase()} ({upscaleJob.progress_pct}%)
+                </span>
+                <span style={{ color: "var(--text-secondary)" }}>
+                  {upscaleJob.stage_message}
+                </span>
+              </div>
+              <div
+                className="h-2 w-full overflow-hidden rounded-[2px]"
+                style={{ backgroundColor: "var(--bg-elevated)" }}
+              >
+                <div
+                  className="h-full transition-[width]"
+                  style={{
+                    width: `${upscaleJob.progress_pct}%`,
+                    backgroundColor: "var(--accent-primary)",
+                  }}
+                />
+              </div>
+
+              {hdPreviewUrl && (
+                <div className="space-y-3 pt-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void runVectorize(upscaleJob.id)}
+                      className="wb-btn-primary text-xs min-h-[44px]"
+                    >
+                      {busy ? "Tracing HD..." : "Use HD Output for Vectorize -> SVG"}
+                    </button>
+                    <a
+                      href={`/api/jobs/${encodeURIComponent(upscaleJob.id)}/download`}
+                      download={upscaleJob.output_filename ?? "enhanced-hd.png"}
+                      className="wb-btn-secondary inline-flex items-center justify-center text-xs min-h-[44px]"
+                    >
+                      Download HD PNG
+                    </a>
+                  </div>
+                  <div
+                    className="flex h-48 items-center justify-center overflow-hidden rounded-[4px] border p-2"
+                    style={{
+                      backgroundColor: "var(--bg-elevated)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                  >
+                    <img
+                      src={hdPreviewUrl}
+                      alt="AI Enhanced HD output"
+                      className="max-h-full max-w-full object-contain"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {upscaleError && (
+            <p role="alert" className="text-xs font-mono" style={{ color: "var(--status-err)" }}>
+              {upscaleError}
+            </p>
+          )}
+        </div>
+      </section>
+
+      {/* Step 2: Pure-Rust vtracer Vectorize */}
+      <form onSubmit={handleVectorize} className="wb-panel p-4 sm:p-5 space-y-4" noValidate>
+        <h2 className="text-xs font-semibold uppercase tracking-wider">
+          Step 2: Trace Image to Scalable SVG Code (Pure Rust vtracer)
+        </h2>
 
         <div className="space-y-2">
           <span className="block text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
@@ -441,10 +784,10 @@ export function VectorizePanel() {
                 <span className="font-mono text-xs uppercase" style={{ color: "var(--text-secondary)" }}>
                   Original Raster ({result.source_width}x{result.source_height})
                 </span>
-                {sourcePreviewUrl && (
+                {(hdPreviewUrl || sourcePreviewUrl) && (
                   <div className="flex h-56 items-center justify-center overflow-hidden rounded-[4px] border p-2" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}>
                     <img
-                      src={sourcePreviewUrl}
+                      src={hdPreviewUrl ?? sourcePreviewUrl ?? ""}
                       alt="Original source raster"
                       className="max-h-full max-w-full object-contain"
                     />
@@ -493,11 +836,11 @@ export function VectorizePanel() {
             </details>
           </section>
 
-          {/* Opt-in AI SVG Refinement */}
+          {/* Step 3: Opt-in AI SVG Refinement */}
           <form onSubmit={handleRefineAi} className="wb-panel p-4 sm:p-5 space-y-4">
             <div>
               <h3 className="text-sm font-semibold uppercase tracking-wide">
-                Optional: Refine or Edit SVG with AI Layer
+                Step 3 (Optional): Refine or Edit SVG with AI Layer
               </h3>
               <p className="mt-0.5 text-xs" style={{ color: "var(--text-secondary)" }}>
                 Send the traced SVG code (max 128 KiB) to your configured AI backend (#ai) to clean paths, convert to a React TSX component, or apply custom color/shape edits.

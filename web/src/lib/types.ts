@@ -923,8 +923,17 @@ export interface MarkdownQaResponse {
 
 export interface ImageCapabilities {
   vtracer_available: boolean;
+  realesrgan_available: boolean;
+  realesrgan_version: string | null;
+  realesrgan_models: string[];
+  realesrgan_install_hint: string;
   ai_backend: string;
 }
+
+export type UpscaleModel =
+  | "realesrgan-x4plus-anime"
+  | "realesrgan-x4plus"
+  | "realesr-animevideov3";
 
 export type VectorizePreset = "logo" | "poster" | "binary" | "photo";
 

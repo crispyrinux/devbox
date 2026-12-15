@@ -12,8 +12,11 @@ use crate::ai::agy_cli::AgyCliConfig;
 use crate::ai::openai_compat::OpenAiConfig;
 use crate::ai::{self, is_loopback_base_url, AiBackendKind, AiProvider};
 use crate::error::AppError;
+use crate::jobs::model::JobRecord;
 use crate::state::AppState;
+use crate::system::cli_paths::resolve_cli;
 use crate::system::preferences::get_preferences;
+use crate::system::probe::probe_resolved_version;
 use crate::upload::validate_magic_bytes;
 
 use super::pixel_code::{
@@ -26,6 +29,10 @@ use super::process::{
 use super::svg_ai::{
     run_svg_ai_refine, validate_refine_svg_request, RefineSvgRequest, RefineSvgResponse,
 };
+use super::upscale::{
+    discover_models_dir, list_available_models, run_upscale_job, UpscaleModel,
+    REALESRGAN_INSTALL_HINT,
+};
 use super::vectorize::{
     resolve_svg_download, save_svg_output, vectorize_image_bytes, VectorizeOptions,
     VectorizePreset, VectorizeResponse,
@@ -34,6 +41,10 @@ use super::vectorize::{
 #[derive(Debug, Serialize)]
 pub struct ImageCapabilities {
     pub vtracer_available: bool,
+    pub realesrgan_available: bool,
+    pub realesrgan_version: Option<String>,
+    pub realesrgan_models: Vec<String>,
+    pub realesrgan_install_hint: &'static str,
     pub ai_backend: String,
 }
 
@@ -260,15 +271,133 @@ fn parse_optional_dimension(raw: &str, field_name: &str) -> Result<Option<u32>, 
 }
 
 pub async fn capabilities_handler(State(state): State<AppState>) -> Json<ImageCapabilities> {
-    let ai_backend = ai::repo::get_settings(&state.db)
-        .await
+    let (esr_cmd, ai_res) = tokio::join!(
+        resolve_cli(&state.db, "realesrgan-ncnn-vulkan"),
+        ai::repo::get_settings(&state.db)
+    );
+    let realesrgan_version = probe_resolved_version(&esr_cmd, &["-h"]).await;
+    let models_dir = discover_models_dir(&esr_cmd);
+    let realesrgan_models = list_available_models(models_dir.as_deref());
+    let ai_backend = ai_res
         .map(|s| s.active_backend.as_str().to_string())
         .unwrap_or_else(|_| "none".to_string());
 
     Json(ImageCapabilities {
         vtracer_available: true,
+        realesrgan_available: realesrgan_version.is_some(),
+        realesrgan_version,
+        realesrgan_models,
+        realesrgan_install_hint: REALESRGAN_INSTALL_HINT,
         ai_backend,
     })
+}
+
+pub async fn upscale_image_handler(
+    State(state): State<AppState>,
+    mut multipart: Multipart,
+) -> Result<Json<JobRecord>, AppError> {
+    let prefs = get_preferences(&state.db).await?;
+    let max_bytes = prefs.max_image_upload_bytes();
+
+    let mut uploaded: Option<(String, &'static str, Vec<u8>)> = None;
+    let mut model = UpscaleModel::default();
+    let mut scale: u8 = 4;
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|err| AppError::Validation(format!("Invalid multipart payload: {err}")))?
+    {
+        let name = field.name().unwrap_or_default().to_string();
+        if name == "file" || field.file_name().is_some() {
+            let filename = field
+                .file_name()
+                .map(str::to_string)
+                .unwrap_or_else(|| "image.png".to_string());
+            let bytes = field
+                .bytes()
+                .await
+                .map_err(|err| AppError::Validation(format!("Failed reading upload: {err}")))?;
+            if bytes.is_empty() {
+                return Err(AppError::Validation("Uploaded image is empty.".to_string()));
+            }
+            if bytes.len() > max_bytes {
+                return Err(AppError::Validation(format!(
+                    "Image exceeds {} MiB limit (adjustable in System & Tools -> Configure).",
+                    max_bytes / (1024 * 1024)
+                )));
+            }
+            let raw = bytes.to_vec();
+            let (mime, _) = validate_magic_bytes(&raw, &ALLOWED_IMAGE_MIMES)?;
+            let ext = match mime {
+                "image/jpeg" => "jpg",
+                "image/webp" => "webp",
+                _ => "png",
+            };
+            uploaded = Some((filename, ext, raw));
+            continue;
+        }
+
+        let text = field
+            .text()
+            .await
+            .map_err(|err| AppError::Validation(format!("Invalid field '{name}': {err}")))?;
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match name.as_str() {
+            "model" => model = UpscaleModel::from_form_str(trimmed)?,
+            "scale" => {
+                scale = trimmed
+                    .parse::<u8>()
+                    .map_err(|_| AppError::Validation("scale must be 2, 3, or 4.".to_string()))?;
+            }
+            _ => {}
+        }
+    }
+
+    let (filename, ext, bytes) = uploaded.ok_or_else(|| {
+        AppError::Validation("Upload a PNG, JPEG, or WebP image to upscale.".to_string())
+    })?;
+    let validated_scale = model.validate_scale(scale)?;
+
+    let esr_cmd = resolve_cli(&state.db, "realesrgan-ncnn-vulkan").await;
+    if probe_resolved_version(&esr_cmd, &["-h"]).await.is_none() {
+        return Err(AppError::External(format!(
+            "realesrgan-ncnn-vulkan is not installed or configured. {REALESRGAN_INSTALL_HINT}"
+        )));
+    }
+    let models_dir = discover_models_dir(&esr_cmd);
+
+    let job_title = format!(
+        "AI Upscale ({}, {}x): {filename}",
+        model.as_cli_name(),
+        validated_scale
+    );
+    let summary = serde_json::json!({
+        "filename": filename,
+        "model": model.as_cli_name(),
+        "scale": validated_scale,
+    });
+
+    let record = state
+        .jobs
+        .submit("image_upscale", &job_title, summary, move |ctx| {
+            run_upscale_job(
+                ctx,
+                esr_cmd,
+                models_dir,
+                filename,
+                ext,
+                bytes,
+                model,
+                validated_scale,
+            )
+        })
+        .await?;
+
+    Ok(Json(record))
 }
 
 pub async fn vectorize_image_handler(
@@ -279,6 +408,7 @@ pub async fn vectorize_image_handler(
     let max_bytes = prefs.max_image_upload_bytes();
 
     let mut uploaded: Option<(String, Vec<u8>)> = None;
+    let mut source_job_id: Option<String> = None;
     let mut opts = VectorizeOptions::default();
 
     while let Some(field) = multipart
@@ -320,6 +450,7 @@ pub async fn vectorize_image_handler(
             continue;
         }
         match name.as_str() {
+            "source_job_id" => source_job_id = Some(trimmed.to_string()),
             "preset" => opts.preset = VectorizePreset::from_form_str(trimmed)?,
             "color_precision" => {
                 opts.color_precision = Some(trimmed.parse::<i32>().map_err(|_| {
@@ -356,9 +487,24 @@ pub async fn vectorize_image_handler(
         }
     }
 
-    let (filename, bytes) = uploaded.ok_or_else(|| {
-        AppError::Validation("Upload a PNG, JPEG, or WebP image to vectorize.".to_string())
-    })?;
+    let (filename, bytes) = if let Some(pair) = uploaded {
+        pair
+    } else if let Some(job_id) = source_job_id {
+        let (path, job_filename, _mime) = state.jobs.resolve_download(&job_id).await?;
+        let raw = tokio::fs::read(&path).await?;
+        if raw.len() > max_bytes {
+            return Err(AppError::Validation(format!(
+                "Upscaled job output exceeds {} MiB limit (adjustable in System & Tools -> Configure).",
+                max_bytes / (1024 * 1024)
+            )));
+        }
+        validate_magic_bytes(&raw, &ALLOWED_IMAGE_MIMES)?;
+        (job_filename, raw)
+    } else {
+        return Err(AppError::Validation(
+            "Upload a PNG, JPEG, or WebP image (or pass source_job_id) to vectorize.".to_string(),
+        ));
+    };
     opts.validate()?;
 
     let temp_dir = state.temp.root().to_path_buf();

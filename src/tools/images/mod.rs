@@ -7,6 +7,7 @@ pub mod handlers;
 pub mod pixel_code;
 pub mod process;
 pub mod svg_ai;
+pub mod upscale;
 pub mod vectorize;
 
 pub fn json_router() -> Router<AppState> {
@@ -26,6 +27,7 @@ pub fn json_router() -> Router<AppState> {
 pub fn upload_router() -> Router<AppState> {
     Router::new()
         .route("/process", post(handlers::process_images))
+        .route("/upscale", post(handlers::upscale_image_handler))
         .route("/vectorize", post(handlers::vectorize_image_handler))
         .route("/pixel-code", post(handlers::pixel_code_handler))
 }
