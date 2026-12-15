@@ -356,6 +356,17 @@ export function VectorizePanel() {
       ? `/api/jobs/${encodeURIComponent(upscaleJob.id)}/download?inline=true`
       : null;
 
+  const expectedModelFile =
+    upscaleModel === "realesr-animevideov3"
+      ? `realesr-animevideov3-x${upscaleScale}`
+      : upscaleModel;
+  const isModelInstalled =
+    !caps ||
+    !caps.realesrgan_available ||
+    caps.realesrgan_models.length === 0 ||
+    caps.realesrgan_models.includes(expectedModelFile) ||
+    caps.realesrgan_models.includes(upscaleModel);
+
   return (
     <div className="space-y-5">
       <section className="wb-panel p-4 sm:p-5 space-y-2.5">
@@ -548,10 +559,7 @@ export function VectorizePanel() {
               </div>
             )}
 
-          {caps &&
-            caps.realesrgan_available &&
-            caps.realesrgan_models.length > 0 &&
-            !caps.realesrgan_models.includes(upscaleModel) && (
+          {!isModelInstalled && caps && (
               <div
                 role="alert"
                 className="rounded-[4px] border p-2.5 text-xs space-y-1"
@@ -562,7 +570,7 @@ export function VectorizePanel() {
                 }}
               >
                 <p className="font-medium">
-                  Model '{upscaleModel}' was not found in your local models/ folder.
+                  Model '{expectedModelFile}' was not found in your local models/ folder.
                 </p>
                 <p className="font-mono text-[11px]">
                   Detected models: {caps.realesrgan_models.join(", ")}

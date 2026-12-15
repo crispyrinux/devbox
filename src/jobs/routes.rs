@@ -138,7 +138,9 @@ async fn download_job_output(
 
     let content_type = HeaderValue::from_str(&mime)
         .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
-    let disposition_kind = if query.inline.unwrap_or(false) && mime == "application/pdf" {
+    let disposition_kind = if query.inline.unwrap_or(false)
+        && (mime == "application/pdf" || mime.starts_with("image/"))
+    {
         "inline"
     } else {
         "attachment"

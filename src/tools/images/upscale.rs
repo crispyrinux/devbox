@@ -44,6 +44,14 @@ impl UpscaleModel {
         }
     }
 
+    pub fn model_file_stem(self, scale: u8) -> String {
+        match self {
+            Self::RealesrganX4PlusAnime => "realesrgan-x4plus-anime".to_string(),
+            Self::RealesrganX4Plus => "realesrgan-x4plus".to_string(),
+            Self::RealesrAnimeVideoV3 => format!("realesr-animevideov3-x{scale}"),
+        }
+    }
+
     pub fn validate_scale(self, scale: u8) -> Result<u8, AppError> {
         match self {
             Self::RealesrganX4Plus | Self::RealesrganX4PlusAnime => {
@@ -117,30 +125,33 @@ pub fn list_available_models(models_dir: Option<&Path>) -> Vec<String> {
 pub fn validate_model_files_present(
     models_dir: Option<&Path>,
     model: UpscaleModel,
+    scale: u8,
 ) -> Result<(), AppError> {
     let model_name = model.as_cli_name();
+    let expected_stem = model.model_file_stem(scale);
     let Some(dir) = models_dir else {
         return Err(AppError::External(format!(
-            "Real-ESRGAN executable was found, but its 'models/' subfolder is missing. Download the full official Windows ZIP ({REALESRGAN_INSTALL_HINT}) and extract the entire archive including the 'models/' directory containing {model_name}.param and {model_name}.bin."
+            "Real-ESRGAN executable was found, but its 'models/' subfolder is missing. Download the full official Windows ZIP ({REALESRGAN_INSTALL_HINT}) and extract the entire archive including the 'models/' directory containing {expected_stem}.param and {expected_stem}.bin."
         )));
     };
 
-    let param_path = dir.join(format!("{model_name}.param"));
-    let bin_path = dir.join(format!("{model_name}.bin"));
-    if param_path.is_file() && bin_path.is_file() {
+    let has_pair = |stem: &str| {
+        dir.join(format!("{stem}.param")).is_file() && dir.join(format!("{stem}.bin")).is_file()
+    };
+    if has_pair(&expected_stem) || has_pair(model_name) {
         return Ok(());
     }
 
     let available = list_available_models(Some(dir));
     if available.is_empty() {
         return Err(AppError::External(format!(
-            "No Real-ESRGAN model files (.param + .bin) were found inside '{}'. Extract the full official Windows ZIP including all files inside 'models/' (needed {model_name}.param and {model_name}.bin).",
+            "No Real-ESRGAN model files (.param + .bin) were found inside '{}'. Extract the full official Windows ZIP including all files inside 'models/' (needed {expected_stem}.param and {expected_stem}.bin).",
             dir.display()
         )));
     }
 
     Err(AppError::External(format!(
-        "Model '{model_name}' ({model_name}.param/.bin) was not found inside '{}'. Detected models in that folder: {}.",
+        "Model '{expected_stem}' ({expected_stem}.param/.bin) was not found inside '{}'. Detected models in that folder: {}.",
         dir.display(),
         available.join(", ")
     )))
@@ -347,6 +358,12 @@ mod tests {
             parse_realesrgan_progress(" 42.50% ").map(|(p, _)| p),
             Some(43)
         );
-        assert!(validate_model_files_present(None, UpscaleModel::RealesrganX4PlusAnime).is_err());
+        assert!(
+            validate_model_files_present(None, UpscaleModel::RealesrganX4PlusAnime, 4).is_err()
+        );
+        assert_eq!(
+            UpscaleModel::RealesrAnimeVideoV3.model_file_stem(2),
+            "realesr-animevideov3-x2"
+        );
     }
 }

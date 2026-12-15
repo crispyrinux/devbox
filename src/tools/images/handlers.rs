@@ -369,7 +369,7 @@ pub async fn upscale_image_handler(
         )));
     }
     let models_dir = discover_models_dir(&esr_cmd);
-    validate_model_files_present(models_dir.as_deref(), model)?;
+    validate_model_files_present(models_dir.as_deref(), model, validated_scale)?;
 
     let job_title = format!(
         "AI Upscale ({}, {}x): {filename}",
