@@ -114,6 +114,38 @@ pub fn list_available_models(models_dir: Option<&Path>) -> Vec<String> {
     found
 }
 
+pub fn validate_model_files_present(
+    models_dir: Option<&Path>,
+    model: UpscaleModel,
+) -> Result<(), AppError> {
+    let model_name = model.as_cli_name();
+    let Some(dir) = models_dir else {
+        return Err(AppError::External(format!(
+            "Real-ESRGAN executable was found, but its 'models/' subfolder is missing. Download the full official Windows ZIP ({REALESRGAN_INSTALL_HINT}) and extract the entire archive including the 'models/' directory containing {model_name}.param and {model_name}.bin."
+        )));
+    };
+
+    let param_path = dir.join(format!("{model_name}.param"));
+    let bin_path = dir.join(format!("{model_name}.bin"));
+    if param_path.is_file() && bin_path.is_file() {
+        return Ok(());
+    }
+
+    let available = list_available_models(Some(dir));
+    if available.is_empty() {
+        return Err(AppError::External(format!(
+            "No Real-ESRGAN model files (.param + .bin) were found inside '{}'. Extract the full official Windows ZIP including all files inside 'models/' (needed {model_name}.param and {model_name}.bin).",
+            dir.display()
+        )));
+    }
+
+    Err(AppError::External(format!(
+        "Model '{model_name}' ({model_name}.param/.bin) was not found inside '{}'. Detected models in that folder: {}.",
+        dir.display(),
+        available.join(", ")
+    )))
+}
+
 pub fn build_realesrgan_args(
     input_path: &Path,
     output_path: &Path,
@@ -315,5 +347,6 @@ mod tests {
             parse_realesrgan_progress(" 42.50% ").map(|(p, _)| p),
             Some(43)
         );
+        assert!(validate_model_files_present(None, UpscaleModel::RealesrganX4PlusAnime).is_err());
     }
 }

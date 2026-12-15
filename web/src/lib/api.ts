@@ -529,6 +529,10 @@ export function createDemoJob(
   });
 }
 
+export function fetchJobById(id: string): Promise<JobRecord> {
+  return requestJson<JobRecord>(`/api/jobs/${encodeURIComponent(id)}`);
+}
+
 export function cancelJob(id: string): Promise<JobRecord> {
   return requestJson<JobRecord>(`/api/jobs/${id}/cancel`, {
     method: "POST",

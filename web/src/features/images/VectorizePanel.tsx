@@ -4,6 +4,7 @@ import {
   cancelJob,
   enqueueImageUpscale,
   fetchImageCapabilities,
+  fetchJobById,
   refineSvgWithAi,
   vectorizeImage,
 } from "../../lib/api";
@@ -83,6 +84,7 @@ async function createDemoLogoPngFile(): Promise<File> {
 export function VectorizePanel() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const sseRef = useRef<EventSource | null>(null);
+  const pollTimerRef = useRef<number | null>(null);
 
   const [caps, setCaps] = useState<ImageCapabilities | null>(null);
   const [file, setFile] = useState<File | null>(null);
@@ -126,10 +128,7 @@ export function VectorizePanel() {
       });
     return () => {
       active = false;
-      if (sseRef.current) {
-        sseRef.current.close();
-        sseRef.current = null;
-      }
+      closeSse();
     };
   }, []);
 
@@ -187,6 +186,10 @@ export function VectorizePanel() {
       sseRef.current.close();
       sseRef.current = null;
     }
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
   }
 
   async function handleLoadDemo() {
@@ -220,6 +223,21 @@ export function VectorizePanel() {
     }
   }
 
+  function applyJobSnapshot(nextJob: JobRecord) {
+    setUpscaleJob(nextJob);
+    if (
+      nextJob.status === "completed" ||
+      nextJob.status === "failed" ||
+      nextJob.status === "cancelled"
+    ) {
+      closeSse();
+      setUpscaleBusy(false);
+      if (nextJob.status === "failed") {
+        setUpscaleError(nextJob.error_message ?? "Real-ESRGAN job failed.");
+      }
+    }
+  }
+
   async function handleRunUpscale() {
     if (!file) {
       setUpscaleError("Drop or select a PNG, JPEG, or WebP image first.");
@@ -238,31 +256,31 @@ export function VectorizePanel() {
 
       const es = new EventSource(`/api/jobs/${encodeURIComponent(record.id)}/events`);
       sseRef.current = es;
-      es.onmessage = (evt) => {
+      es.addEventListener("progress", (evt: MessageEvent<string>) => {
         try {
-          const parsed = JSON.parse(evt.data) as { job?: JobRecord };
-          const nextJob = parsed.job;
-          if (!nextJob) return;
-          setUpscaleJob(nextJob);
-          if (
-            nextJob.status === "completed" ||
-            nextJob.status === "failed" ||
-            nextJob.status === "cancelled"
-          ) {
-            closeSse();
-            setUpscaleBusy(false);
-            if (nextJob.status === "failed") {
-              setUpscaleError(nextJob.error_message ?? "Real-ESRGAN job failed.");
-            }
-          }
+          const nextJob = JSON.parse(evt.data) as JobRecord;
+          if (!nextJob?.id) return;
+          applyJobSnapshot(nextJob);
         } catch {
-          // Ignore malformed keepalive events
+          // Ignore malformed SSE payload chunk
+        }
+      });
+      es.onerror = () => {
+        if (sseRef.current) {
+          sseRef.current.close();
+          sseRef.current = null;
         }
       };
-      es.onerror = () => {
-        closeSse();
-        setUpscaleBusy(false);
-      };
+
+      pollTimerRef.current = window.setInterval(() => {
+        void fetchJobById(record.id)
+          .then((fresh) => {
+            applyJobSnapshot(fresh);
+          })
+          .catch(() => {
+            // Keep silent during transient poll hiccups
+          });
+      }, 1500);
     } catch (err) {
       setUpscaleBusy(false);
       setUpscaleError(
@@ -499,6 +517,49 @@ export function VectorizePanel() {
               </button>
             </div>
           )}
+
+          {caps &&
+            caps.realesrgan_available &&
+            caps.realesrgan_models.length === 0 && (
+              <div
+                role="alert"
+                className="rounded-[4px] border p-2.5 text-xs space-y-1"
+                style={{
+                  backgroundColor: "var(--bg-surface)",
+                  borderColor: "var(--status-warn, var(--border-default))",
+                  color: "var(--status-err)",
+                }}
+              >
+                <p className="font-medium">
+                  Real-ESRGAN binary was found, but its models/ subfolder is empty or missing.
+                </p>
+                <p className="font-mono text-[11px]">
+                  Make sure the extracted folder contains the models/ directory with .param and .bin model files alongside realesrgan-ncnn-vulkan.exe.
+                </p>
+              </div>
+            )}
+
+          {caps &&
+            caps.realesrgan_available &&
+            caps.realesrgan_models.length > 0 &&
+            !caps.realesrgan_models.includes(upscaleModel) && (
+              <div
+                role="alert"
+                className="rounded-[4px] border p-2.5 text-xs space-y-1"
+                style={{
+                  backgroundColor: "var(--bg-surface)",
+                  borderColor: "var(--border-default)",
+                  color: "var(--status-err)",
+                }}
+              >
+                <p className="font-medium">
+                  Model '{upscaleModel}' was not found in your local models/ folder.
+                </p>
+                <p className="font-mono text-[11px]">
+                  Detected models: {caps.realesrgan_models.join(", ")}
+                </p>
+              </div>
+            )}
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <label className="block space-y-1 sm:col-span-2">

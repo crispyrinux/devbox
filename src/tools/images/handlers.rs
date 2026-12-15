@@ -30,8 +30,8 @@ use super::svg_ai::{
     run_svg_ai_refine, validate_refine_svg_request, RefineSvgRequest, RefineSvgResponse,
 };
 use super::upscale::{
-    discover_models_dir, list_available_models, run_upscale_job, UpscaleModel,
-    REALESRGAN_INSTALL_HINT,
+    discover_models_dir, list_available_models, run_upscale_job, validate_model_files_present,
+    UpscaleModel, REALESRGAN_INSTALL_HINT,
 };
 use super::vectorize::{
     resolve_svg_download, save_svg_output, vectorize_image_bytes, VectorizeOptions,
@@ -369,6 +369,7 @@ pub async fn upscale_image_handler(
         )));
     }
     let models_dir = discover_models_dir(&esr_cmd);
+    validate_model_files_present(models_dir.as_deref(), model)?;
 
     let job_title = format!(
         "AI Upscale ({}, {}x): {filename}",
