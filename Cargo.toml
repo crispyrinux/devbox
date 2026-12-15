@@ -71,6 +71,7 @@ trash = "5"
 ulid = "1"
 url = "2"
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
+vtracer = "0.6"
 walkdir = "2"
 x25519-dalek = { version = "2", features = ["static_secrets", "getrandom"] }
 x509-parser = "0.17"

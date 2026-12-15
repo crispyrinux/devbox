@@ -3326,3 +3326,178 @@ async fn system_preferences_and_pdf_organize_endpoint_work() {
     assert_eq!(org_json["operation"], "organize");
     assert_eq!(org_json["page_count"], 3);
 }
+
+#[tokio::test]
+async fn images_vectorize_pixel_code_and_ai_svg_refine_work() {
+    use axum::routing::post;
+    use tokio::net::TcpListener;
+
+    let (app, _tmp) = setup_test_app().await;
+
+    // 1. Capabilities check
+    let (cap_status, caps) =
+        send_json(&app, Method::GET, "/api/tools/images/capabilities", None).await;
+    assert_eq!(cap_status, StatusCode::OK);
+    assert_eq!(caps["vtracer_available"], true);
+
+    // 2. Vectorize real PNG -> SVG + download .svg + spoof rejection
+    let png_bytes = build_test_png(48, 48);
+    let b_vec = "----DevBoxVecValid";
+    let vec_body = build_multipart_images_body(
+        b_vec,
+        &[("preset", "logo"), ("color_precision", "6")],
+        &[("logo.png", &png_bytes)],
+    );
+    let vec_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/images/vectorize")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b_vec}"),
+                )
+                .body(Body::from(vec_body))
+                .expect("vec req"),
+        )
+        .await
+        .expect("vec resp");
+    assert_eq!(vec_resp.status(), StatusCode::OK);
+    let vec_json: Value = serde_json::from_slice(
+        &vec_resp
+            .into_body()
+            .collect()
+            .await
+            .expect("vec bytes")
+            .to_bytes(),
+    )
+    .expect("vec json");
+    let svg_str = vec_json["svg"].as_str().expect("svg str");
+    assert!(svg_str.contains("<svg"));
+    assert!(vec_json["path_count"].as_u64().unwrap_or(0) >= 1);
+
+    let dl_url = vec_json["download_url"].as_str().expect("dl url");
+    let dl_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(dl_url)
+                .body(Body::empty())
+                .expect("dl svg req"),
+        )
+        .await
+        .expect("dl svg resp");
+    assert_eq!(dl_resp.status(), StatusCode::OK);
+
+    let b_bad = "----DevBoxVecSpoof";
+    let bad_body = build_multipart_images_body(b_bad, &[], &[("fake.png", b"not an image")]);
+    let bad_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/images/vectorize")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b_bad}"),
+                )
+                .body(Body::from(bad_body))
+                .expect("bad vec req"),
+        )
+        .await
+        .expect("bad vec resp");
+    assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
+
+    // 3. Pixel-to-Code endpoint
+    let b_px = "----DevBoxPixelCode";
+    let px_body = build_multipart_images_body(
+        b_px,
+        &[("format", "svg_rect_rle"), ("target_width", "16")],
+        &[("sprite.png", &png_bytes)],
+    );
+    let px_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/images/pixel-code")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b_px}"),
+                )
+                .body(Body::from(px_body))
+                .expect("px req"),
+        )
+        .await
+        .expect("px resp");
+    assert_eq!(px_resp.status(), StatusCode::OK);
+    let px_json: Value = serde_json::from_slice(
+        &px_resp
+            .into_body()
+            .collect()
+            .await
+            .expect("px bytes")
+            .to_bytes(),
+    )
+    .expect("px json");
+    assert_eq!(px_json["format"], "svg_rect_rle");
+    assert!(px_json["code"].as_str().unwrap_or("").contains("<rect "));
+
+    // 4. AI SVG Refine: disabled-AI guard + mock OpenAI completion
+    let (disabled_ai, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/images/vectorize/refine-ai",
+        Some(json!({ "svg": svg_str, "mode": "cleanup" })),
+    )
+    .await;
+    assert_eq!(disabled_ai, StatusCode::BAD_REQUEST);
+
+    async fn mock_svg_ai() -> axum::Json<Value> {
+        axum::Json(json!({
+            "model": "mock-svg-model",
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "```svg\n<svg viewBox=\"0 0 48 48\"><rect width=\"48\" height=\"48\" fill=\"#c2410c\"/></svg>\n```"
+                }
+            }]
+        }))
+    }
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock svg ai");
+    let port = listener.local_addr().expect("addr").port();
+    let mock_task = tokio::spawn(async move {
+        let router = axum::Router::new().route("/v1/chat/completions", post(mock_svg_ai));
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let (cfg_status, _) = send_json(
+        &app,
+        Method::PUT,
+        "/api/settings/ai",
+        Some(json!({
+            "active_backend": "openai_compat",
+            "provider_preset": "custom",
+            "base_url": format!("http://127.0.0.1:{port}/v1"),
+            "model": "mock-svg-model"
+        })),
+    )
+    .await;
+    assert_eq!(cfg_status, StatusCode::OK);
+
+    let (ai_status, ai_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/tools/images/vectorize/refine-ai",
+        Some(json!({ "svg": svg_str, "mode": "cleanup" })),
+    )
+    .await;
+    assert_eq!(ai_status, StatusCode::OK);
+    assert!(ai_body["output"].as_str().unwrap_or("").starts_with("<svg"));
+
+    mock_task.abort();
+}

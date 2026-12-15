@@ -32,6 +32,7 @@ import type {
   HashAlgorithm,
   HashResponse,
   HashTextPayload,
+  ImageCapabilities,
   InboxListResponse,
   InboxMediaCapabilities,
   InspectCertResponse,
@@ -60,10 +61,14 @@ import type {
   PdfConvertMode,
   PdfInspectResponse,
   PdfToolResponse,
+  PixelCodeFormat,
+  PixelCodeResponse,
+  PixelResizeFilter,
   PortEntry,
   QrFormat,
   QrGeneratePayload,
   QrScanResponse,
+  RefineSvgResponse,
   RegexTestPayload,
   RegexTestResponse,
   RenameApplyResponse,
@@ -79,6 +84,7 @@ import type {
   StructureValidationReport,
   StructuredPayload,
   StructuredResponse,
+  SvgRefineMode,
   SystemStatusResponse,
   TimeConvertPayload,
   TimeConvertResponse,
@@ -93,6 +99,8 @@ import type {
   UndoBatchSummary,
   UpdateAiSettingsPayload,
   UpdateItemPayload,
+  VectorizePreset,
+  VectorizeResponse,
   WatermarkPosition,
   YoutubeDownloadPayload,
   YoutubeInfoPayload,
@@ -1019,6 +1027,81 @@ export function runMarkdownQa(payload: {
   question?: string;
 }): Promise<MarkdownQaResponse> {
   return requestJson<MarkdownQaResponse>("/api/tools/specialist/markdown-qa", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchImageCapabilities(): Promise<ImageCapabilities> {
+  return requestJson<ImageCapabilities>("/api/tools/images/capabilities");
+}
+
+export async function vectorizeImage(
+  file: File,
+  opts: {
+    preset: VectorizePreset;
+    colorPrecision?: number;
+    filterSpeckle?: number;
+    maxTraceDim?: number;
+  }
+): Promise<VectorizeResponse> {
+  const form = new FormData();
+  form.append("preset", opts.preset);
+  if (opts.colorPrecision !== undefined) {
+    form.append("color_precision", String(opts.colorPrecision));
+  }
+  if (opts.filterSpeckle !== undefined) {
+    form.append("filter_speckle", String(opts.filterSpeckle));
+  }
+  if (opts.maxTraceDim !== undefined) {
+    form.append("max_trace_dim", String(opts.maxTraceDim));
+  }
+  form.append("file", file);
+
+  const response = await fetch("/api/tools/images/vectorize", {
+    method: "POST",
+    body: form,
+  });
+  return parseResponse<VectorizeResponse>(response);
+}
+
+export async function convertImageToPixelCode(
+  file: File,
+  opts: {
+    format: PixelCodeFormat;
+    targetWidth: number;
+    pixelSizePx?: number;
+    filter?: PixelResizeFilter;
+    invert1Bit?: boolean;
+  }
+): Promise<PixelCodeResponse> {
+  const form = new FormData();
+  form.append("format", opts.format);
+  form.append("target_width", String(opts.targetWidth));
+  if (opts.pixelSizePx !== undefined) {
+    form.append("pixel_size_px", String(opts.pixelSizePx));
+  }
+  if (opts.filter) {
+    form.append("filter", opts.filter);
+  }
+  if (opts.invert1Bit !== undefined) {
+    form.append("invert_1bit", opts.invert1Bit ? "true" : "false");
+  }
+  form.append("file", file);
+
+  const response = await fetch("/api/tools/images/pixel-code", {
+    method: "POST",
+    body: form,
+  });
+  return parseResponse<PixelCodeResponse>(response);
+}
+
+export function refineSvgWithAi(payload: {
+  svg: string;
+  mode: SvgRefineMode;
+  instruction?: string;
+}): Promise<RefineSvgResponse> {
+  return requestJson<RefineSvgResponse>("/api/tools/images/vectorize/refine-ai", {
     method: "POST",
     body: JSON.stringify(payload),
   });

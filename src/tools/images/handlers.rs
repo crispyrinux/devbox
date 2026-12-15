@@ -8,15 +8,34 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::ai::agy_cli::AgyCliConfig;
+use crate::ai::openai_compat::OpenAiConfig;
+use crate::ai::{self, is_loopback_base_url, AiBackendKind, AiProvider};
 use crate::error::AppError;
 use crate::state::AppState;
 use crate::system::preferences::get_preferences;
 use crate::upload::validate_magic_bytes;
 
+use super::pixel_code::{
+    generate_pixel_code, PixelCodeFormat, PixelCodeOptions, PixelCodeResponse, PixelResizeFilter,
+};
 use super::process::{
     process_batch_with_limits, InputImage, OutputImageFormat, ProcessOptions, ProcessedItemReport,
     ALLOWED_IMAGE_MIMES,
 };
+use super::svg_ai::{
+    run_svg_ai_refine, validate_refine_svg_request, RefineSvgRequest, RefineSvgResponse,
+};
+use super::vectorize::{
+    resolve_svg_download, save_svg_output, vectorize_image_bytes, VectorizeOptions,
+    VectorizePreset, VectorizeResponse,
+};
+
+#[derive(Debug, Serialize)]
+pub struct ImageCapabilities {
+    pub vtracer_available: bool,
+    pub ai_backend: String,
+}
 
 #[derive(Debug, Serialize)]
 pub struct BatchProcessResponse {
@@ -238,4 +257,286 @@ fn parse_optional_dimension(raw: &str, field_name: &str) -> Result<Option<u32>, 
         .parse::<u32>()
         .map_err(|_| AppError::Validation(format!("{field_name} must be a positive integer")))?;
     Ok(Some(parsed))
+}
+
+pub async fn capabilities_handler(State(state): State<AppState>) -> Json<ImageCapabilities> {
+    let ai_backend = ai::repo::get_settings(&state.db)
+        .await
+        .map(|s| s.active_backend.as_str().to_string())
+        .unwrap_or_else(|_| "none".to_string());
+
+    Json(ImageCapabilities {
+        vtracer_available: true,
+        ai_backend,
+    })
+}
+
+pub async fn vectorize_image_handler(
+    State(state): State<AppState>,
+    mut multipart: Multipart,
+) -> Result<Json<VectorizeResponse>, AppError> {
+    let prefs = get_preferences(&state.db).await?;
+    let max_bytes = prefs.max_image_upload_bytes();
+
+    let mut uploaded: Option<(String, Vec<u8>)> = None;
+    let mut opts = VectorizeOptions::default();
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|err| AppError::Validation(format!("Invalid multipart payload: {err}")))?
+    {
+        let name = field.name().unwrap_or_default().to_string();
+        if name == "file" || field.file_name().is_some() {
+            let filename = field
+                .file_name()
+                .map(str::to_string)
+                .unwrap_or_else(|| "image.png".to_string());
+            let bytes = field
+                .bytes()
+                .await
+                .map_err(|err| AppError::Validation(format!("Failed reading upload: {err}")))?;
+            if bytes.is_empty() {
+                return Err(AppError::Validation("Uploaded image is empty.".to_string()));
+            }
+            if bytes.len() > max_bytes {
+                return Err(AppError::Validation(format!(
+                    "Image exceeds {} MiB limit (adjustable in System & Tools -> Configure).",
+                    max_bytes / (1024 * 1024)
+                )));
+            }
+            let raw = bytes.to_vec();
+            validate_magic_bytes(&raw, &ALLOWED_IMAGE_MIMES)?;
+            uploaded = Some((filename, raw));
+            continue;
+        }
+
+        let text = field
+            .text()
+            .await
+            .map_err(|err| AppError::Validation(format!("Invalid field '{name}': {err}")))?;
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match name.as_str() {
+            "preset" => opts.preset = VectorizePreset::from_form_str(trimmed)?,
+            "color_precision" => {
+                opts.color_precision = Some(trimmed.parse::<i32>().map_err(|_| {
+                    AppError::Validation("color_precision must be an integer (1..=8)".to_string())
+                })?);
+            }
+            "filter_speckle" => {
+                opts.filter_speckle = Some(trimmed.parse::<usize>().map_err(|_| {
+                    AppError::Validation("filter_speckle must be an integer (0..=64)".to_string())
+                })?);
+            }
+            "corner_threshold" => {
+                opts.corner_threshold = Some(trimmed.parse::<i32>().map_err(|_| {
+                    AppError::Validation(
+                        "corner_threshold must be an integer (0..=180)".to_string(),
+                    )
+                })?);
+            }
+            "layer_difference" => {
+                opts.layer_difference = Some(trimmed.parse::<i32>().map_err(|_| {
+                    AppError::Validation(
+                        "layer_difference must be an integer (1..=128)".to_string(),
+                    )
+                })?);
+            }
+            "max_trace_dim" => {
+                opts.max_trace_dim = trimmed.parse::<u32>().map_err(|_| {
+                    AppError::Validation(
+                        "max_trace_dim must be an integer (256..=2048)".to_string(),
+                    )
+                })?;
+            }
+            _ => {}
+        }
+    }
+
+    let (filename, bytes) = uploaded.ok_or_else(|| {
+        AppError::Validation("Upload a PNG, JPEG, or WebP image to vectorize.".to_string())
+    })?;
+    opts.validate()?;
+
+    let temp_dir = state.temp.root().to_path_buf();
+    let filename_for_task = filename.clone();
+    let (res, id, download_filename) = tokio::task::spawn_blocking(move || {
+        let out = vectorize_image_bytes(&bytes, opts)?;
+        let (id, dl_name) = save_svg_output(&temp_dir, &filename_for_task, &out.svg)?;
+        Ok::<_, AppError>((out, id, dl_name))
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("vtracer worker panicked: {err}")))??;
+
+    let download_url = format!("/api/tools/images/vectorize/download/{id}");
+    Ok(Json(VectorizeResponse {
+        id,
+        filename,
+        preset: opts.preset.as_str().to_string(),
+        source_width: res.source_width,
+        source_height: res.source_height,
+        traced_width: res.traced_width,
+        traced_height: res.traced_height,
+        path_count: res.path_count,
+        byte_size: res.svg.len(),
+        duration_ms: res.duration_ms,
+        svg: res.svg,
+        download_filename,
+        download_url,
+    }))
+}
+
+pub async fn download_vectorize_svg(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, AppError> {
+    let temp_dir = state.temp.root().to_path_buf();
+    let (path, filename) = resolve_svg_download(&temp_dir, &id)?;
+    let bytes = tokio::fs::read(&path).await?;
+
+    let disposition_str = format!("attachment; filename=\"{filename}\"");
+    let content_disposition = HeaderValue::from_str(&disposition_str)
+        .unwrap_or_else(|_| HeaderValue::from_static("attachment"));
+
+    Ok((
+        StatusCode::OK,
+        [
+            (
+                CONTENT_TYPE,
+                HeaderValue::from_static("image/svg+xml; charset=utf-8"),
+            ),
+            (CONTENT_DISPOSITION, content_disposition),
+            (CACHE_CONTROL, HeaderValue::from_static("no-store")),
+        ],
+        bytes,
+    ))
+}
+
+pub async fn pixel_code_handler(
+    State(state): State<AppState>,
+    mut multipart: Multipart,
+) -> Result<Json<PixelCodeResponse>, AppError> {
+    let prefs = get_preferences(&state.db).await?;
+    let max_bytes = prefs.max_image_upload_bytes();
+
+    let mut uploaded: Option<(String, &'static str, Vec<u8>)> = None;
+    let mut opts = PixelCodeOptions::default();
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|err| AppError::Validation(format!("Invalid multipart payload: {err}")))?
+    {
+        let name = field.name().unwrap_or_default().to_string();
+        if name == "file" || field.file_name().is_some() {
+            let filename = field
+                .file_name()
+                .map(str::to_string)
+                .unwrap_or_else(|| "sprite.png".to_string());
+            let bytes = field
+                .bytes()
+                .await
+                .map_err(|err| AppError::Validation(format!("Failed reading upload: {err}")))?;
+            if bytes.is_empty() {
+                return Err(AppError::Validation("Uploaded image is empty.".to_string()));
+            }
+            if bytes.len() > max_bytes {
+                return Err(AppError::Validation(format!(
+                    "Image exceeds {} MiB limit.",
+                    max_bytes / (1024 * 1024)
+                )));
+            }
+            let raw = bytes.to_vec();
+            let (mime, _) = validate_magic_bytes(&raw, &ALLOWED_IMAGE_MIMES)?;
+            uploaded = Some((filename, mime, raw));
+            continue;
+        }
+
+        let text = field
+            .text()
+            .await
+            .map_err(|err| AppError::Validation(format!("Invalid field '{name}': {err}")))?;
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match name.as_str() {
+            "format" => opts.format = PixelCodeFormat::from_form_str(trimmed)?,
+            "target_width" => {
+                opts.target_width = trimmed.parse::<u32>().map_err(|_| {
+                    AppError::Validation("target_width must be an integer (8..=128)".to_string())
+                })?;
+            }
+            "pixel_size_px" => {
+                opts.pixel_size_px = trimmed.parse::<u32>().map_err(|_| {
+                    AppError::Validation("pixel_size_px must be an integer (1..=24)".to_string())
+                })?;
+            }
+            "filter" => opts.filter = PixelResizeFilter::from_form_str(trimmed)?,
+            "invert_1bit" => {
+                let lower = trimmed.to_ascii_lowercase();
+                opts.invert_1bit = lower == "true" || lower == "1" || lower == "yes";
+            }
+            _ => {}
+        }
+    }
+
+    let (filename, mime, bytes) = uploaded.ok_or_else(|| {
+        AppError::Validation(
+            "Upload a PNG, JPEG, or WebP image for pixel-to-code export.".to_string(),
+        )
+    })?;
+
+    let res =
+        tokio::task::spawn_blocking(move || generate_pixel_code(&filename, mime, &bytes, opts))
+            .await
+            .map_err(|err| AppError::Internal(format!("pixel-code worker panicked: {err}")))??;
+
+    Ok(Json(res))
+}
+
+pub async fn refine_svg_ai_handler(
+    State(state): State<AppState>,
+    Json(req): Json<RefineSvgRequest>,
+) -> Result<Json<RefineSvgResponse>, AppError> {
+    validate_refine_svg_request(&req)?;
+
+    let ai_settings = ai::repo::get_settings(&state.db).await?;
+    let provider = match ai_settings.active_backend {
+        AiBackendKind::None => {
+            return Err(AppError::Validation(
+                "AI Layer is currently Disabled. Enable Antigravity CLI or OpenAI-Compatible API in AI Settings (#ai) before refining SVG with AI."
+                    .to_string(),
+            ));
+        }
+        AiBackendKind::OpenaiCompat => {
+            let api_key = state.secrets.get_secret().await?;
+            if api_key.is_none() && !is_loopback_base_url(&ai_settings.base_url) {
+                return Err(AppError::Validation(
+                    "Save an API key in Windows Credential Manager (AI Settings) before refining SVG."
+                        .to_string(),
+                ));
+            }
+            AiProvider::OpenAiCompat(OpenAiConfig {
+                base_url: ai_settings.base_url,
+                model: ai_settings.model,
+                api_key,
+            })
+        }
+        AiBackendKind::AgyCli => AiProvider::AgyCli(AgyCliConfig {
+            binary: "agy".to_string(),
+            model: if ai_settings.model.trim().is_empty() {
+                None
+            } else {
+                Some(ai_settings.model)
+            },
+            timeout_secs: 60,
+        }),
+    };
+
+    let res = run_svg_ai_refine(&state.http, &provider, &req).await?;
+    Ok(Json(res))
 }

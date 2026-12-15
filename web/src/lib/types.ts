@@ -920,3 +920,60 @@ export interface MarkdownQaResponse {
   model: string;
   latency_ms: number;
 }
+
+export interface ImageCapabilities {
+  vtracer_available: boolean;
+  ai_backend: string;
+}
+
+export type VectorizePreset = "logo" | "poster" | "binary" | "photo";
+
+export interface VectorizeResponse {
+  id: string;
+  filename: string;
+  preset: string;
+  source_width: number;
+  source_height: number;
+  traced_width: number;
+  traced_height: number;
+  path_count: number;
+  byte_size: number;
+  duration_ms: number;
+  svg: string;
+  download_filename: string;
+  download_url: string;
+}
+
+export type PixelCodeFormat =
+  | "svg_rect_rle"
+  | "css_box_shadow"
+  | "c_oled_1bit"
+  | "c_rgb565"
+  | "rust_rgba"
+  | "data_uri";
+
+export type PixelResizeFilter = "nearest" | "lanczos3";
+
+export interface PixelCodeResponse {
+  filename: string;
+  format: string;
+  language: string;
+  source_width: number;
+  source_height: number;
+  output_width: number;
+  output_height: number;
+  element_count: number;
+  byte_size: number;
+  code: string;
+}
+
+export type SvgRefineMode = "cleanup" | "react_tsx" | "custom";
+
+export interface RefineSvgResponse {
+  mode: SvgRefineMode;
+  output: string;
+  output_bytes: number;
+  provider: string;
+  model: string;
+  latency_ms: number;
+}

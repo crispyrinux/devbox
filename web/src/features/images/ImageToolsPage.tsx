@@ -6,6 +6,16 @@ import type {
   BatchImagesResponse,
   OutputImageFormat,
 } from "../../lib/types";
+import { PixelCodePanel } from "./PixelCodePanel";
+import { VectorizePanel } from "./VectorizePanel";
+
+type ImagesSubTab = "batch" | "vectorize" | "pixel-code";
+
+const IMAGE_TABS: Array<{ id: ImagesSubTab; label: string }> = [
+  { id: "batch", label: "Batch Convert & EXIF" },
+  { id: "vectorize", label: "Vectorize (Image -> SVG)" },
+  { id: "pixel-code", label: "Pixel-to-Code" },
+];
 
 const DEFAULT_MAX_FILES = 50;
 const DEFAULT_MAX_MB = 250;
@@ -27,6 +37,7 @@ function formatSavings(originalBytes: number, outputBytes: number): string {
 }
 
 export function ImageToolsPage() {
+  const [subTab, setSubTab] = useState<ImagesSubTab>("batch");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [format, setFormat] = useState<OutputImageFormat>("webp");
@@ -139,13 +150,54 @@ export function ImageToolsPage() {
     <div className="space-y-5">
       <div>
         <h1 className="text-lg font-semibold tracking-tight">
-          Image Converter &amp; EXIF Stripper
+          Image Workbench
         </h1>
         <p className="text-sm" style={{ color: "var(--text-secondary)" }}>
-          Convert and resize PNG, JPEG, or WebP images in parallel with automatic EXIF metadata stripping.
+          Batch convert &amp; strip EXIF, trace raster images into scalable SVG vector code (vtracer), or export pixel-art code for web and embedded displays.
         </p>
       </div>
 
+      <div
+        role="tablist"
+        aria-label="Image workbench tools"
+        className="flex flex-wrap gap-2 border-b pb-3"
+        style={{ borderColor: "var(--border-subtle)" }}
+      >
+        {IMAGE_TABS.map((tab) => {
+          const active = subTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setSubTab(tab.id)}
+              className="min-h-[44px] rounded-[4px] border px-4 py-2 text-sm font-medium cursor-pointer"
+              style={
+                active
+                  ? {
+                      backgroundColor: "var(--accent-primary)",
+                      borderColor: "var(--accent-primary)",
+                      color: "var(--accent-ink)",
+                    }
+                  : {
+                      backgroundColor: "var(--bg-elevated)",
+                      borderColor: "var(--border-default)",
+                      color: "var(--text-primary)",
+                    }
+              }
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {subTab === "vectorize" && <VectorizePanel />}
+      {subTab === "pixel-code" && <PixelCodePanel />}
+
+      {subTab === "batch" && (
+      <div className="space-y-5">
       <form onSubmit={handleSubmit} className="wb-panel p-4 sm:p-5 space-y-4" noValidate>
         <div
           onDragOver={(e) => {
@@ -478,6 +530,8 @@ export function ImageToolsPage() {
             ))}
           </div>
         </section>
+      )}
+      </div>
       )}
     </div>
   );
