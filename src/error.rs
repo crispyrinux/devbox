@@ -43,11 +43,21 @@ impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let (status, code, public_message) = match &self {
             AppError::Validation(msg) => {
+                tracing::warn!(code = "VALIDATION_ERROR", detail = %msg, "validation error");
                 (StatusCode::BAD_REQUEST, "VALIDATION_ERROR", msg.as_str())
             }
-            AppError::NotFound(msg) => (StatusCode::NOT_FOUND, "NOT_FOUND", msg.as_str()),
-            AppError::Conflict(msg) => (StatusCode::CONFLICT, "CONFLICT", msg.as_str()),
-            AppError::External(msg) => (StatusCode::BAD_GATEWAY, "EXTERNAL_ERROR", msg.as_str()),
+            AppError::NotFound(msg) => {
+                tracing::warn!(code = "NOT_FOUND", detail = %msg, "resource not found");
+                (StatusCode::NOT_FOUND, "NOT_FOUND", msg.as_str())
+            }
+            AppError::Conflict(msg) => {
+                tracing::warn!(code = "CONFLICT", detail = %msg, "conflict error");
+                (StatusCode::CONFLICT, "CONFLICT", msg.as_str())
+            }
+            AppError::External(msg) => {
+                tracing::error!(code = "EXTERNAL_ERROR", detail = %msg, "external tool error");
+                (StatusCode::BAD_GATEWAY, "EXTERNAL_ERROR", msg.as_str())
+            }
             AppError::Database(err) => {
                 tracing::error!(error = %err, "database operation failed");
                 (

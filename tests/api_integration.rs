@@ -11,6 +11,7 @@ use devbox::build_router;
 use devbox::config::AppConfig;
 use devbox::db::init_memory_pool;
 use devbox::jobs::runner::JobRunner;
+use devbox::logs::{LogLevel, LogStore, DEFAULT_LOG_CAPACITY};
 use devbox::secrets::SecretStore;
 use devbox::state::AppState;
 use devbox::temp_manager::TempManager;
@@ -39,6 +40,7 @@ async fn setup_test_app() -> (axum::Router, tempfile::TempDir) {
 
     let lan_drop = Arc::new(LanDropManager::new(Arc::clone(&temp)));
     let jobs = Arc::new(JobRunner::new(db.clone(), Arc::clone(&temp)));
+    let logs = Arc::new(LogStore::new(DEFAULT_LOG_CAPACITY));
 
     let state = AppState {
         db,
@@ -46,6 +48,7 @@ async fn setup_test_app() -> (axum::Router, tempfile::TempDir) {
         temp,
         lan_drop,
         jobs,
+        logs,
         file_undo: Arc::new(FileUndoStore::new()),
         secrets: SecretStore::in_memory(),
         config,
@@ -3551,4 +3554,70 @@ async fn images_vectorize_pixel_code_and_ai_svg_refine_work() {
     }
 
     mock_task.abort();
+}
+
+#[tokio::test]
+async fn system_logs_list_filter_and_clear_work() {
+    let tmp = tempfile::tempdir().expect("create tempdir");
+    let db = init_memory_pool().await.expect("init memory db");
+    let temp = Arc::new(TempManager::new(
+        tmp.path().join("tmp"),
+        Duration::from_secs(3600),
+    ));
+    temp.ensure_dir().await.expect("ensure temp dir");
+    let config = Arc::new(AppConfig {
+        host: "127.0.0.1".to_string(),
+        port: 3000,
+        data_dir: tmp.path().to_path_buf(),
+        db_path: tmp.path().join("devbox.db"),
+        temp_dir: tmp.path().join("tmp"),
+        temp_ttl_secs: 3600,
+        static_dir: None,
+        open_browser: false,
+    });
+    let logs = Arc::new(LogStore::new(DEFAULT_LOG_CAPACITY));
+    logs.record(LogLevel::Info, "devbox::test", "server started", None);
+    logs.record(
+        LogLevel::Error,
+        "devbox::tools::images",
+        "Real-ESRGAN failed",
+        Some("detail=missing".to_string()),
+    );
+
+    let state = AppState {
+        db: db.clone(),
+        http: reqwest::Client::new(),
+        temp: Arc::clone(&temp),
+        lan_drop: Arc::new(LanDropManager::new(Arc::clone(&temp))),
+        jobs: Arc::new(JobRunner::new(db, Arc::clone(&temp))),
+        logs,
+        file_undo: Arc::new(FileUndoStore::new()),
+        secrets: SecretStore::in_memory(),
+        config,
+    };
+    let app = build_router(state);
+
+    let (bad_lvl_status, _) =
+        send_json(&app, Method::GET, "/api/system/logs?level=bogus", None).await;
+    assert_eq!(bad_lvl_status, StatusCode::BAD_REQUEST);
+
+    let (list_status, list_body) = send_json(
+        &app,
+        Method::GET,
+        "/api/system/logs?level=error&q=Real-ESRGAN",
+        None,
+    )
+    .await;
+    assert_eq!(list_status, StatusCode::OK);
+    assert_eq!(list_body["counts"]["total"], 2);
+    assert_eq!(list_body["counts"]["error"], 1);
+    assert_eq!(list_body["entries"].as_array().map(Vec::len), Some(1));
+
+    let (clr_status, clr_body) = send_json(&app, Method::DELETE, "/api/system/logs", None).await;
+    assert_eq!(clr_status, StatusCode::OK);
+    assert_eq!(clr_body["cleared"], 2);
+
+    let (after_status, after_body) = send_json(&app, Method::GET, "/api/system/logs", None).await;
+    assert_eq!(after_status, StatusCode::OK);
+    assert_eq!(after_body["counts"]["total"], 0);
 }

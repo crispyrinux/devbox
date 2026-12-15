@@ -9,6 +9,7 @@ import { FileUtilsPage } from "./features/files/FileUtilsPage";
 import { InboxPage } from "./features/inbox/InboxPage";
 import { ImageToolsPage } from "./features/images/ImageToolsPage";
 import { JobsPage } from "./features/jobs/JobsPage";
+import { LogsPage } from "./features/logs/LogsPage";
 import { MediaPage } from "./features/media/MediaPage";
 import { NetworkPage, type NetworkSubTab } from "./features/network/NetworkPage";
 import { QrToolsPage } from "./features/qr/QrToolsPage";
@@ -43,6 +44,7 @@ function parseHashState(): {
   if (hash === "network/lan-drop") return { view: "network", networkTab: "lan-drop", docsTab: "pdf-docx", authTab: "jwt" };
   if (hash === "network") return { view: "network", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
   if (hash === "jobs") return { view: "jobs", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
+  if (hash === "logs") return { view: "logs", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
   if (hash === "ai") return { view: "ai", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
   if (hash === "system") return { view: "system", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
   return { view: "inbox", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
@@ -158,6 +160,7 @@ export function App() {
         {activeView === "specialist" && <SpecialistPage />}
         {activeView === "network" && <NetworkPage initialSubTab={networkTab} />}
         {activeView === "jobs" && <JobsPage />}
+        {activeView === "logs" && <LogsPage />}
         {activeView === "ai" && <AiSettingsPage />}
         {activeView === "system" && <SystemPage onOpenTool={handleOpenTool} />}
       </main>

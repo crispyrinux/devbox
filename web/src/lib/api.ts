@@ -9,6 +9,7 @@ import type {
   CleanupReport,
   CliProbeResult,
   ClearJobsHistoryResponse,
+  ClearLogsResponse,
   CreateDemoJobPayload,
   CreateItemPayload,
   DiscoveryItem,
@@ -44,6 +45,7 @@ import type {
   KeypairAlgorithm,
   KillProcessResponse,
   LanDropStatus,
+  LogsResponse,
   MarkitdownBatchResponse,
   MarkitdownEngine,
   MarkdownQaMode,
@@ -1133,5 +1135,30 @@ export function refineSvgWithAi(payload: {
   return requestJson<RefineSvgResponse>("/api/tools/images/vectorize/refine-ai", {
     method: "POST",
     body: JSON.stringify(payload),
+  });
+}
+
+export function fetchSystemLogs(params?: {
+  level?: string;
+  q?: string;
+  limit?: number;
+}): Promise<LogsResponse> {
+  const qs = new URLSearchParams();
+  if (params?.level && params.level !== "all") {
+    qs.set("level", params.level);
+  }
+  if (params?.q && params.q.trim()) {
+    qs.set("q", params.q.trim());
+  }
+  if (typeof params?.limit === "number") {
+    qs.set("limit", String(params.limit));
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<LogsResponse>(`/api/system/logs${suffix}`);
+}
+
+export function clearSystemLogs(): Promise<ClearLogsResponse> {
+  return requestJson<ClearLogsResponse>("/api/system/logs", {
+    method: "DELETE",
   });
 }

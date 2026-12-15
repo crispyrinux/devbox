@@ -1,10 +1,16 @@
+use std::convert::Infallible;
+
 use axum::extract::{Query, State};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
+use tokio::sync::broadcast::error::RecvError;
+use tokio_stream::wrappers::ReceiverStream;
 
 use crate::error::AppError;
 use crate::jobs::repo::count_active_jobs;
+use crate::logs::{ClearLogsResponse, LogEntry, LogLevel, LogsResponse};
 use crate::state::AppState;
 use crate::system::cli_paths::{delete_override, set_override};
 use crate::system::preferences::{
@@ -44,6 +50,13 @@ pub struct UpdateCliPathRequest {
     pub custom_path: Option<String>,
 }
 
+#[derive(Deserialize)]
+pub struct LogsQuery {
+    pub level: Option<String>,
+    pub q: Option<String>,
+    pub limit: Option<usize>,
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/health", get(health))
@@ -54,6 +67,8 @@ pub fn router() -> Router<AppState> {
             get(fetch_preferences).put(update_preferences),
         )
         .route("/system/temp/cleanup", post(cleanup_temp))
+        .route("/system/logs", get(list_logs).delete(clear_logs))
+        .route("/system/logs/stream", get(stream_logs))
 }
 
 async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
@@ -124,4 +139,62 @@ async fn cleanup_temp(
 ) -> Result<Json<CleanupReport>, AppError> {
     let report = state.temp.cleanup(query.force).await?;
     Ok(Json(report))
+}
+
+async fn list_logs(
+    State(state): State<AppState>,
+    Query(query): Query<LogsQuery>,
+) -> Result<Json<LogsResponse>, AppError> {
+    let level_filter = match query.level.as_deref().map(str::trim) {
+        Some(raw) if !raw.is_empty() && !raw.eq_ignore_ascii_case("all") => {
+            Some(LogLevel::from_filter_str(raw).ok_or_else(|| {
+                AppError::Validation(format!("unsupported log level filter '{raw}'"))
+            })?)
+        }
+        _ => None,
+    };
+
+    let limit = query.limit.unwrap_or(300);
+    Ok(Json(state.logs.list(
+        level_filter,
+        query.q.as_deref(),
+        limit,
+    )))
+}
+
+async fn clear_logs(State(state): State<AppState>) -> Json<ClearLogsResponse> {
+    let cleared = state.logs.clear();
+    Json(ClearLogsResponse { cleared })
+}
+
+async fn stream_logs(
+    State(state): State<AppState>,
+) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
+    let mut rx = state.logs.subscribe();
+    let (stream_tx, stream_rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(64);
+
+    tokio::spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(entry) => {
+                    let evt = log_entry_to_sse_event(&entry);
+                    if stream_tx.send(Ok(evt)).await.is_err() {
+                        break;
+                    }
+                }
+                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => break,
+            }
+        }
+    });
+
+    Sse::new(ReceiverStream::new(stream_rx)).keep_alive(KeepAlive::default())
+}
+
+fn log_entry_to_sse_event(entry: &LogEntry) -> Event {
+    let json = serde_json::to_string(entry).unwrap_or_else(|_| "{}".to_string());
+    Event::default()
+        .event("log")
+        .id(entry.seq.to_string())
+        .data(json)
 }

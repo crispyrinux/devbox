@@ -104,6 +104,7 @@ impl JobRunner {
         };
 
         let record = repo::insert_job(&self.db, &new_job).await?;
+        tracing::info!(job_id = %record.id, kind = %record.kind, title = %record.title, "job queued");
         let cancel_token = CancellationToken::new();
         let (tx, _rx) = broadcast::channel::<JobEvent>(32);
 
@@ -173,6 +174,7 @@ impl JobRunner {
             if let Ok(running_rec) =
                 repo::update_job_progress(&db, &job_id, JobStatus::Running, 0, "Starting...").await
             {
+                tracing::info!(job_id = %job_id, kind = %running_rec.kind, "job started");
                 let _ = tx.send(JobEvent { job: running_rec });
             }
 
@@ -188,6 +190,7 @@ impl JobRunner {
 
             if cancel_token.is_cancelled() {
                 cleanup_work_dir(&work_dir).await;
+                tracing::warn!(job_id = %job_id, "job cancelled");
                 if let Ok(cancelled_rec) = repo::mark_job_cancelled(&db, &job_id, "Cancelled").await
                 {
                     let _ = tx.send(JobEvent { job: cancelled_rec });
@@ -198,6 +201,11 @@ impl JobRunner {
                         if output.is_none() {
                             cleanup_work_dir(&work_dir).await;
                         }
+                        tracing::info!(
+                            job_id = %job_id,
+                            output = ?output.as_ref().map(|o| &o.filename),
+                            "job completed"
+                        );
                         if let Ok(done_rec) =
                             repo::mark_job_completed(&db, &job_id, output.as_ref(), "Completed")
                                 .await
@@ -207,6 +215,7 @@ impl JobRunner {
                     }
                     Err(err) => {
                         cleanup_work_dir(&work_dir).await;
+                        tracing::error!(job_id = %job_id, error = %err, "job failed");
                         if let Ok(failed_rec) =
                             repo::mark_job_failed(&db, &job_id, &err.to_string()).await
                         {

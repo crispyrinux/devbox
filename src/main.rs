@@ -4,12 +4,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::net::TcpListener;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::EnvFilter;
 
 use devbox::cli::{help_text, parse_cli_args};
 use devbox::config::AppConfig;
 use devbox::db::init_pool;
 use devbox::jobs::runner::JobRunner;
+use devbox::logs::{LogStore, MemoryLogLayer, DEFAULT_LOG_CAPACITY};
 use devbox::secrets::SecretStore;
 use devbox::state::AppState;
 use devbox::temp_manager::{spawn_cleanup_loop, TempManager};
@@ -37,15 +40,16 @@ async fn main() {
         return;
     }
 
-    init_tracing();
+    let log_store = Arc::new(LogStore::new(DEFAULT_LOG_CAPACITY));
+    init_tracing(Arc::clone(&log_store));
 
-    if let Err(err) = run(cli).await {
+    if let Err(err) = run(cli, log_store).await {
         tracing::error!(error = %err, "DevBox server terminated with error");
         std::process::exit(1);
     }
 }
 
-async fn run(cli: devbox::cli::CliOptions) -> Result<(), AppError> {
+async fn run(cli: devbox::cli::CliOptions, logs: Arc<LogStore>) -> Result<(), AppError> {
     let config = Arc::new(AppConfig::from_env_and_cli(&cli));
     tokio::fs::create_dir_all(&config.data_dir).await?;
 
@@ -78,6 +82,7 @@ async fn run(cli: devbox::cli::CliOptions) -> Result<(), AppError> {
         temp,
         lan_drop: Arc::clone(&lan_drop),
         jobs: Arc::clone(&jobs),
+        logs,
         file_undo: Arc::new(FileUndoStore::new()),
         secrets: SecretStore::windows_keyring("devbox-local", "ai-api-key"),
         config: Arc::clone(&config),
@@ -166,9 +171,13 @@ fn open_local_browser(url: &str) {
         .spawn();
 }
 
-fn init_tracing() {
+fn init_tracing(log_store: Arc<LogStore>) {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    tracing_subscriber::fmt().with_env_filter(filter).init();
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(tracing_subscriber::fmt::layer())
+        .with(MemoryLogLayer::new(log_store))
+        .init();
 }
 
 async fn shutdown_signal() {

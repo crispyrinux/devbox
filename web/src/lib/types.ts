@@ -986,3 +986,30 @@ export interface RefineSvgResponse {
   model: string;
   latency_ms: number;
 }
+
+export type LogLevel = "trace" | "debug" | "info" | "warn" | "error";
+
+export interface LogEntry {
+  seq: number;
+  timestamp: string;
+  level: LogLevel;
+  target: string;
+  message: string;
+  fields: string | null;
+}
+
+export interface LogCounts {
+  total: number;
+  info: number;
+  warn: number;
+  error: number;
+}
+
+export interface LogsResponse {
+  entries: LogEntry[];
+  counts: LogCounts;
+}
+
+export interface ClearLogsResponse {
+  cleared: number;
+}

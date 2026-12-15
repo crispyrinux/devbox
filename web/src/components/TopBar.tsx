@@ -14,6 +14,7 @@ export type ActiveView =
   | "specialist"
   | "network"
   | "jobs"
+  | "logs"
   | "ai"
   | "system";
 
@@ -39,6 +40,7 @@ const DEFAULT_NAV_ITEMS: Array<{ id: ActiveView; label: string }> = [
   { id: "specialist", label: "Specialist" },
   { id: "network", label: "Network" },
   { id: "jobs", label: "Jobs" },
+  { id: "logs", label: "Logs" },
   { id: "ai", label: "AI Settings" },
   { id: "system", label: "System & Tools" },
 ];
