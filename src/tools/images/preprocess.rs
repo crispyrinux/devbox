@@ -17,6 +17,8 @@ pub const MIN_QUANTIZE_COLORS: u8 = 2;
 pub const MAX_QUANTIZE_COLORS: u8 = 16;
 pub const MAX_SMOOTH_RADIUS: u8 = 3;
 pub const MAX_KNOCKOUT_TOLERANCE: u8 = 100;
+pub const MAX_PALETTE_REMAP_RULES: usize = 32;
+const REMAP_UNQUANTIZED_TOLERANCE_SQ: u32 = 16 * 16;
 const MAX_SMOOTH_WORK_DIM: u32 = 2048;
 const MAX_KMEANS_SAMPLES: usize = 24_000;
 const KMEANS_ITERATIONS: usize = 12;
@@ -60,7 +62,13 @@ impl KnockoutMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaletteRemapRule {
+    pub from: [u8; 3],
+    pub to: [u8; 3],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreprocessOptions {
     pub crop: Option<CropRect>,
     pub knockout_mode: KnockoutMode,
@@ -69,6 +77,7 @@ pub struct PreprocessOptions {
     pub knockout_edge_only: bool,
     pub smooth_radius: u8,
     pub quantize_colors: Option<u8>,
+    pub palette_remap: Vec<PaletteRemapRule>,
 }
 
 impl Default for PreprocessOptions {
@@ -81,6 +90,7 @@ impl Default for PreprocessOptions {
             knockout_edge_only: true,
             smooth_radius: 1,
             quantize_colors: Some(6),
+            palette_remap: Vec::new(),
         }
     }
 }
@@ -117,6 +127,11 @@ impl PreprocessOptions {
                 )));
             }
         }
+        if self.palette_remap.len() > MAX_PALETTE_REMAP_RULES {
+            return Err(AppError::Validation(format!(
+                "palette_remap supports at most {MAX_PALETTE_REMAP_RULES} color mapping rules."
+            )));
+        }
         Ok(())
     }
 }
@@ -140,6 +155,7 @@ pub struct PreprocessResponse {
     pub detected_bg_hex: Option<String>,
     pub smooth_radius: u8,
     pub quantize_colors: Option<u8>,
+    pub remapped_pixels: u64,
     pub palette: Vec<PaletteSwatch>,
     pub byte_size: usize,
     pub duration_ms: u64,
@@ -155,6 +171,7 @@ pub struct PreprocessOutput {
     pub output_height: u32,
     pub removed_bg_pixels: u64,
     pub detected_bg_hex: Option<String>,
+    pub remapped_pixels: u64,
     pub palette: Vec<PaletteSwatch>,
     pub png_bytes: Vec<u8>,
     pub duration_ms: u64,
@@ -178,6 +195,56 @@ pub fn parse_hex_rgb(raw: &str) -> Result<[u8; 3], AppError> {
 
 pub fn format_rgb_hex(rgb: [u8; 3]) -> String {
     format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2])
+}
+
+#[derive(Debug, Deserialize)]
+struct RemapPairInput {
+    from: String,
+    to: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum RemapPayloadInput {
+    Map(HashMap<String, String>),
+    List(Vec<RemapPairInput>),
+}
+
+pub fn parse_palette_remap_json(raw: &str) -> Result<Vec<PaletteRemapRule>, AppError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let parsed: RemapPayloadInput = serde_json::from_str(trimmed).map_err(|err| {
+        AppError::Validation(format!(
+            "Invalid palette_remap JSON (expected {{\"#src\":\"#dst\"}} or [{{\"from\":\"#src\",\"to\":\"#dst\"}}]): {err}"
+        ))
+    })?;
+
+    let pairs: Vec<(String, String)> = match parsed {
+        RemapPayloadInput::Map(map) => {
+            let mut entries: Vec<(String, String)> = map.into_iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            entries
+        }
+        RemapPayloadInput::List(list) => list.into_iter().map(|p| (p.from, p.to)).collect(),
+    };
+
+    if pairs.len() > MAX_PALETTE_REMAP_RULES {
+        return Err(AppError::Validation(format!(
+            "palette_remap supports at most {MAX_PALETTE_REMAP_RULES} color mapping rules."
+        )));
+    }
+
+    let mut rules = Vec::with_capacity(pairs.len());
+    for (src_hex, dst_hex) in pairs {
+        let from = parse_hex_rgb(&src_hex)?;
+        let to = parse_hex_rgb(&dst_hex)?;
+        if from != to {
+            rules.push(PaletteRemapRule { from, to });
+        }
+    }
+    Ok(rules)
 }
 
 pub fn preprocess_image_bytes(
@@ -263,9 +330,21 @@ pub fn preprocess_image_bytes(
         rgba = median_filter_rgba(&rgba, opts.smooth_radius);
     }
 
-    let palette = match opts.quantize_colors {
+    let mut palette = match opts.quantize_colors {
         Some(k) => quantize_rgba_kmeans(&mut rgba, k),
-        None => extract_dominant_palette(&rgba, 8),
+        None => extract_dominant_palette(&rgba, 16),
+    };
+
+    let remapped_pixels = if opts.palette_remap.is_empty() {
+        0
+    } else {
+        let changed = apply_palette_remap(
+            &mut rgba,
+            &opts.palette_remap,
+            opts.quantize_colors.is_some(),
+        );
+        palette = extract_exact_or_dominant_palette(&rgba, 16);
+        changed
     };
 
     let (output_width, output_height) = rgba.dimensions();
@@ -283,6 +362,7 @@ pub fn preprocess_image_bytes(
         output_height,
         removed_bg_pixels,
         detected_bg_hex,
+        remapped_pixels,
         palette,
         png_bytes: png_cursor.into_inner(),
         duration_ms,
@@ -670,6 +750,90 @@ fn build_palette_swatches(
         .collect()
 }
 
+fn apply_palette_remap(img: &mut RgbaImage, rules: &[PaletteRemapRule], exact_only: bool) -> u64 {
+    let mut lookup: HashMap<[u8; 3], [u8; 3]> = HashMap::with_capacity(rules.len());
+    for rule in rules {
+        lookup.insert(rule.from, rule.to);
+    }
+
+    let mut remapped = 0_u64;
+    for px in img.pixels_mut() {
+        if px.0[3] < 128 {
+            continue;
+        }
+        let rgb = [px.0[0], px.0[1], px.0[2]];
+        if let Some(&target) = lookup.get(&rgb) {
+            px.0[0] = target[0];
+            px.0[1] = target[1];
+            px.0[2] = target[2];
+            remapped += 1;
+            continue;
+        }
+        if !exact_only {
+            let mut best_target: Option<[u8; 3]> = None;
+            let mut best_dist = REMAP_UNQUANTIZED_TOLERANCE_SQ;
+            for rule in rules {
+                let d = color_dist_sq(rgb, rule.from);
+                if d <= best_dist {
+                    best_dist = d;
+                    best_target = Some(rule.to);
+                }
+            }
+            if let Some(target) = best_target {
+                px.0[0] = target[0];
+                px.0[1] = target[1];
+                px.0[2] = target[2];
+                remapped += 1;
+            }
+        }
+    }
+    remapped
+}
+
+fn extract_exact_or_dominant_palette(img: &RgbaImage, limit: usize) -> Vec<PaletteSwatch> {
+    let mut exact: HashMap<[u8; 3], u64> = HashMap::new();
+    let mut opaque_total = 0_u64;
+    let mut exceeded_exact_cap = false;
+
+    for px in img.pixels() {
+        if px.0[3] < 128 {
+            continue;
+        }
+        opaque_total += 1;
+        let rgb = [px.0[0], px.0[1], px.0[2]];
+        if let Some(cnt) = exact.get_mut(&rgb) {
+            *cnt += 1;
+        } else if exact.len() < 64 {
+            exact.insert(rgb, 1);
+        } else {
+            exceeded_exact_cap = true;
+            break;
+        }
+    }
+
+    if opaque_total == 0 {
+        return Vec::new();
+    }
+    if exceeded_exact_cap {
+        return extract_dominant_palette(img, limit);
+    }
+
+    let mut pairs: Vec<([u8; 3], u64)> = exact.into_iter().collect();
+    pairs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    pairs
+        .into_iter()
+        .take(limit)
+        .map(|(rgb, cnt)| {
+            let pct = ((cnt as f64 / opaque_total as f64) * 1000.0).round() / 10.0;
+            PaletteSwatch {
+                hex: format_rgb_hex(rgb),
+                percent: pct as f32,
+            }
+        })
+        .collect()
+}
+
 fn extract_dominant_palette(img: &RgbaImage, limit: usize) -> Vec<PaletteSwatch> {
     let mut buckets: HashMap<u16, (u64, u64, u64, u64)> = HashMap::new();
     let mut opaque_total = 0_u64;
@@ -799,6 +963,7 @@ mod tests {
                 knockout_edge_only: true,
                 smooth_radius: 0,
                 quantize_colors: None,
+                palette_remap: Vec::new(),
             },
         )
         .expect("preprocess");
@@ -850,6 +1015,7 @@ mod tests {
                 knockout_edge_only: true,
                 smooth_radius: 1,
                 quantize_colors: Some(2),
+                palette_remap: Vec::new(),
             },
         )
         .expect("quantize");
@@ -891,5 +1057,45 @@ mod tests {
             resolve_preprocess_download(dir.path(), "../etc/passwd"),
             Err(AppError::Validation(_))
         ));
+    }
+
+    #[test]
+    fn palette_remap_merges_shadow_shades_into_target_color() {
+        let mut img = RgbImage::new(40, 40);
+        for y in 0..40 {
+            for x in 0..40 {
+                let rgb = if x < 15 {
+                    Rgb([200, 30, 30]) // main red #c81e1e
+                } else if x < 30 {
+                    Rgb([125, 47, 48]) // shadow red #7d2f30
+                } else {
+                    Rgb([20, 20, 20]) // black #141414
+                };
+                img.put_pixel(x, y, rgb);
+            }
+        }
+        let png = encode_rgb_png(&img);
+        let rules = parse_palette_remap_json(r##"{"#7d2f30": "#c81e1e"}"##).expect("parse remap");
+        assert_eq!(rules.len(), 1);
+
+        let out = preprocess_image_bytes(
+            &png,
+            PreprocessOptions {
+                crop: None,
+                knockout_mode: KnockoutMode::None,
+                knockout_rgb: None,
+                knockout_tolerance: 18,
+                knockout_edge_only: true,
+                smooth_radius: 0,
+                quantize_colors: None,
+                palette_remap: rules,
+            },
+        )
+        .expect("remap preprocess");
+
+        assert_eq!(out.remapped_pixels, 15 * 40);
+        assert_eq!(out.palette.len(), 2);
+        assert_eq!(out.palette[0].hex, "#c81e1e");
+        assert_eq!(out.palette[1].hex, "#141414");
     }
 }

@@ -957,6 +957,7 @@ export interface PreprocessResponse {
   detected_bg_hex: string | null;
   smooth_radius: number;
   quantize_colors: number | null;
+  remapped_pixels: number;
   palette: PaletteSwatch[];
   byte_size: number;
   duration_ms: number;
@@ -981,6 +982,8 @@ export interface VectorizeResponse {
   traced_width: number;
   traced_height: number;
   path_count: number;
+  grouped_by_color: boolean;
+  color_groups: number;
   byte_size: number;
   duration_ms: number;
   svg: string;

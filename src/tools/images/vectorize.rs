@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -55,6 +56,7 @@ pub struct VectorizeOptions {
     pub corner_threshold: Option<i32>,
     pub layer_difference: Option<i32>,
     pub max_trace_dim: u32,
+    pub group_by_color: bool,
 }
 
 impl Default for VectorizeOptions {
@@ -66,6 +68,7 @@ impl Default for VectorizeOptions {
             corner_threshold: None,
             layer_difference: None,
             max_trace_dim: 1024,
+            group_by_color: true,
         }
     }
 }
@@ -136,6 +139,10 @@ impl VectorizeOptions {
         if let Some(ld) = self.layer_difference {
             cfg.layer_difference = ld;
         }
+        if self.group_by_color {
+            // Non-overlapping Cutout geometry guarantees lossless visual order when paths are grouped by fill color.
+            cfg.hierarchical = Hierarchical::Cutout;
+        }
         cfg
     }
 }
@@ -150,6 +157,8 @@ pub struct VectorizeResponse {
     pub traced_width: u32,
     pub traced_height: u32,
     pub path_count: usize,
+    pub grouped_by_color: bool,
+    pub color_groups: usize,
     pub byte_size: usize,
     pub duration_ms: u64,
     pub svg: String,
@@ -163,6 +172,8 @@ pub struct VectorizeOutput {
     pub traced_width: u32,
     pub traced_height: u32,
     pub path_count: usize,
+    pub grouped_by_color: bool,
+    pub color_groups: usize,
     pub duration_ms: u64,
     pub svg: String,
 }
@@ -200,7 +211,12 @@ pub fn vectorize_image_bytes(
     let config = opts.to_vtracer_config();
     let svg_file = vtracer::convert(color_image, config)
         .map_err(|err| AppError::Internal(format!("vtracer conversion failed: {err}")))?;
-    let svg = svg_file.to_string();
+    let raw_svg = svg_file.to_string();
+    let (svg, color_groups) = if opts.group_by_color {
+        group_svg_paths_by_fill_color(&raw_svg, traced_width, traced_height)
+    } else {
+        (ensure_svg_viewbox(&raw_svg, traced_width, traced_height), 0)
+    };
     let path_count = svg.matches("<path").count();
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
@@ -210,9 +226,107 @@ pub fn vectorize_image_bytes(
         traced_width,
         traced_height,
         path_count,
+        grouped_by_color: opts.group_by_color,
+        color_groups,
         duration_ms,
         svg,
     })
+}
+
+fn ensure_svg_viewbox(svg: &str, width: u32, height: u32) -> String {
+    let Some(svg_start) = svg.find("<svg") else {
+        return svg.to_string();
+    };
+    let Some(rel_end) = svg[svg_start..].find('>') else {
+        return svg.to_string();
+    };
+    let tag_end = svg_start + rel_end;
+    let open_tag = &svg[svg_start..=tag_end];
+    if open_tag.contains("viewBox=") {
+        return svg.to_string();
+    }
+    let mut out = String::with_capacity(svg.len() + 32);
+    out.push_str(&svg[..tag_end]);
+    out.push_str(&format!(" viewBox=\"0 0 {width} {height}\""));
+    out.push_str(&svg[tag_end..]);
+    out
+}
+
+fn extract_fill_attr(tag: &str) -> String {
+    let Some(pos) = tag.find("fill=\"") else {
+        return "unfilled".to_string();
+    };
+    let rest = &tag[pos + 6..];
+    let Some(end) = rest.find('"') else {
+        return "unfilled".to_string();
+    };
+    let val = rest[..end].trim();
+    if val.is_empty() {
+        "unfilled".to_string()
+    } else {
+        val.to_ascii_uppercase()
+    }
+}
+
+fn sanitize_color_group_id(fill: &str) -> String {
+    let mut slug = String::with_capacity(fill.len() + 6);
+    slug.push_str("color_");
+    for ch in fill.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch);
+        }
+    }
+    if slug == "color_" {
+        slug.push_str("unknown");
+    }
+    slug
+}
+
+/// Group flat `<path .../>` tags emitted by vtracer into `<g id="color_RRGGBB">` layers
+/// so CorelDRAW, Figma, and Illustrator import editable per-color layers immediately.
+pub fn group_svg_paths_by_fill_color(raw_svg: &str, width: u32, height: u32) -> (String, usize) {
+    let mut order: Vec<String> = Vec::new();
+    let mut groups: HashMap<String, Vec<&str>> = HashMap::new();
+
+    let mut cursor = 0_usize;
+    while let Some(rel) = raw_svg[cursor..].find("<path") {
+        let start = cursor + rel;
+        let Some(end_rel) = raw_svg[start..].find("/>") else {
+            break;
+        };
+        let end = start + end_rel + 2;
+        let path_tag = &raw_svg[start..end];
+        let fill = extract_fill_attr(path_tag);
+        if !groups.contains_key(&fill) {
+            order.push(fill.clone());
+        }
+        groups.entry(fill).or_default().push(path_tag);
+        cursor = end;
+    }
+
+    if order.is_empty() {
+        return (ensure_svg_viewbox(raw_svg, width, height), 0);
+    }
+
+    let mut out = String::with_capacity(raw_svg.len() + order.len() * 48);
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    out.push_str(&format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\">\n"
+    ));
+    for fill in &order {
+        let gid = sanitize_color_group_id(fill);
+        out.push_str(&format!("  <g id=\"{gid}\" data-fill=\"{fill}\">\n"));
+        if let Some(paths) = groups.get(fill) {
+            for p in paths {
+                out.push_str("    ");
+                out.push_str(p);
+                out.push('\n');
+            }
+        }
+        out.push_str("  </g>\n");
+    }
+    out.push_str("</svg>\n");
+    (out, order.len())
 }
 
 pub fn save_svg_output(
@@ -282,8 +396,24 @@ mod tests {
         assert_eq!(res.source_width, 64);
         assert_eq!(res.traced_width, 64);
         assert!(res.svg.contains("<svg"));
+        assert!(res.svg.contains("viewBox=\"0 0 64 64\""));
+        assert!(res.svg.contains("<g id=\"color_"));
         assert!(res.svg.contains("</svg>"));
+        assert!(res.grouped_by_color);
+        assert!(res.color_groups >= 1);
         assert!(res.path_count >= 1);
+
+        let ungrouped = vectorize_image_bytes(
+            &png,
+            VectorizeOptions {
+                group_by_color: false,
+                ..VectorizeOptions::default()
+            },
+        )
+        .expect("ungrouped vectorize");
+        assert!(!ungrouped.grouped_by_color);
+        assert_eq!(ungrouped.color_groups, 0);
+        assert!(ungrouped.svg.contains("viewBox=\"0 0 64 64\""));
 
         let bad = vectorize_image_bytes(
             &png,

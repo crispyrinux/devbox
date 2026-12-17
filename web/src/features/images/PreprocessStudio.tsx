@@ -80,12 +80,19 @@ export function PreprocessStudio({
   const [quantizeColors, setQuantizeColors] = useState<number>(6);
 
   const [busy, setBusy] = useState<boolean>(false);
+  const [mergeBusy, setMergeBusy] = useState<boolean>(false);
+  const [mergeMode, setMergeMode] = useState<boolean>(false);
+  const [mergeSources, setMergeSources] = useState<string[]>([]);
+  const [mergeTarget, setMergeTarget] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
   const [copiedHex, setCopiedHex] = useState<string | null>(null);
 
   useEffect(() => {
     setCrop(null);
     setNaturalSize(null);
+    setMergeMode(false);
+    setMergeSources([]);
+    setMergeTarget("");
     setError(null);
   }, [sourceImageUrl]);
 
@@ -232,11 +239,57 @@ export function PreprocessStudio({
         quantizeColors: quantizeEnabled ? quantizeColors : null,
       });
       onResultChange(res);
+      setMergeSources([]);
+      setMergeTarget(res.palette[0]?.hex ?? "");
     } catch (err) {
       onResultChange(null);
       setError(err instanceof Error ? err.message : "Preprocessing failed.");
     } finally {
       setBusy(false);
+    }
+  }
+
+  function toggleMergeSource(hex: string) {
+    setMergeSources((prev) =>
+      prev.includes(hex) ? prev.filter((item) => item !== hex) : [...prev, hex]
+    );
+  }
+
+  async function handleMergePaletteColors() {
+    if (!result) return;
+    const target = mergeTarget.trim().toLowerCase();
+    const sources = mergeSources.filter((s) => s.toLowerCase() !== target);
+    if (!/^#[0-9a-f]{6}$/.test(target)) {
+      setError("Select or enter a valid #RRGGBB target color to merge into.");
+      return;
+    }
+    if (sources.length === 0) {
+      setError("Select at least one shadow/extra swatch to merge into the target color.");
+      return;
+    }
+    const paletteRemap: Record<string, string> = {};
+    for (const src of sources) {
+      paletteRemap[src] = target;
+    }
+    setMergeBusy(true);
+    setError(null);
+    try {
+      const next = await preprocessImage(null, {
+        sourcePreprocessId: result.id,
+        knockoutMode: "none",
+        knockoutTolerance: 0,
+        knockoutEdgeOnly: true,
+        smoothRadius: 0,
+        quantizeColors: null,
+        paletteRemap,
+      });
+      onResultChange(next);
+      setMergeSources([]);
+      setMergeTarget(next.palette[0]?.hex ?? target);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Palette merge failed.");
+    } finally {
+      setMergeBusy(false);
     }
   }
 
@@ -706,6 +759,9 @@ export function PreprocessStudio({
                 {result.detected_bg_hex
                   ? ` | Knocked out ${result.removed_bg_pixels.toLocaleString()} px around ${result.detected_bg_hex}`
                   : ""}
+                {result.remapped_pixels > 0
+                  ? ` | Merged ${result.remapped_pixels.toLocaleString()} px`
+                  : ""}
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -752,42 +808,154 @@ export function PreprocessStudio({
           </div>
 
           {result.palette.length > 0 && (
-            <div className="space-y-1.5">
-              <span
-                className="block font-mono text-[11px]"
-                style={{ color: "var(--text-secondary)" }}
-              >
-                Extracted Dominant Palette (click any swatch to copy HEX):
-              </span>
-              <div className="flex flex-wrap gap-2">
-                {result.palette.map((swatch) => (
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span
+                  className="font-mono text-[11px]"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  {mergeMode
+                    ? "Select shadow/extra swatches to merge into the target color:"
+                    : "Extracted Dominant Palette (click any swatch to copy HEX):"}
+                </span>
+                {result.palette.length >= 2 && (
                   <button
-                    key={swatch.hex}
                     type="button"
-                    onClick={() => void copyHex(swatch.hex)}
-                    className="inline-flex min-h-[44px] items-center gap-2 rounded-[4px] border px-2.5 py-1.5 font-mono text-xs tabular-nums cursor-pointer"
-                    style={{
-                      backgroundColor: "var(--bg-elevated)",
-                      borderColor: "var(--border-default)",
-                      color: "var(--text-primary)",
+                    aria-pressed={mergeMode}
+                    onClick={() => {
+                      const nextMode = !mergeMode;
+                      setMergeMode(nextMode);
+                      setMergeSources([]);
+                      if (nextMode && !mergeTarget && result.palette[0]) {
+                        setMergeTarget(result.palette[0].hex);
+                      }
                     }}
+                    className="min-h-[44px] rounded-[4px] border px-3 text-xs font-medium cursor-pointer"
+                    style={
+                      mergeMode
+                        ? {
+                            backgroundColor: "var(--accent-primary)",
+                            borderColor: "var(--accent-primary)",
+                            color: "var(--accent-ink)",
+                          }
+                        : {
+                            backgroundColor: "var(--bg-elevated)",
+                            borderColor: "var(--border-default)",
+                            color: "var(--text-primary)",
+                          }
+                    }
                   >
-                    <span
-                      aria-hidden="true"
-                      className="h-4 w-4 rounded-[2px] border shrink-0"
-                      style={{
-                        backgroundColor: swatch.hex,
-                        borderColor: "var(--border-default)",
-                      }}
-                    />
-                    <span>
-                      {copiedHex === swatch.hex
-                        ? "Copied"
-                        : `${swatch.hex.toUpperCase()} (${swatch.percent.toFixed(1)}%)`}
-                    </span>
+                    {mergeMode ? "Done Merging Palette" : "Merge Shadow Colors"}
                   </button>
-                ))}
+                )}
               </div>
+
+              <div className="flex flex-wrap gap-2">
+                {result.palette.map((swatch) => {
+                  const selectedSource = mergeMode && mergeSources.includes(swatch.hex);
+                  const isTarget = mergeMode && mergeTarget.toLowerCase() === swatch.hex.toLowerCase();
+                  return (
+                    <button
+                      key={swatch.hex}
+                      type="button"
+                      aria-pressed={mergeMode ? selectedSource : undefined}
+                      onClick={() => {
+                        if (mergeMode) {
+                          toggleMergeSource(swatch.hex);
+                        } else {
+                          void copyHex(swatch.hex);
+                        }
+                      }}
+                      className="inline-flex min-h-[44px] items-center gap-2 rounded-[4px] border px-2.5 py-1.5 font-mono text-xs tabular-nums cursor-pointer"
+                      style={
+                        selectedSource
+                          ? {
+                              backgroundColor: "var(--accent-primary)",
+                              borderColor: "var(--accent-primary)",
+                              color: "var(--accent-ink)",
+                            }
+                          : {
+                              backgroundColor: "var(--bg-elevated)",
+                              borderColor: isTarget ? "var(--accent-primary)" : "var(--border-default)",
+                              color: "var(--text-primary)",
+                            }
+                      }
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="h-4 w-4 rounded-[2px] border shrink-0"
+                        style={{
+                          backgroundColor: swatch.hex,
+                          borderColor: "var(--border-default)",
+                        }}
+                      />
+                      <span>
+                        {!mergeMode && copiedHex === swatch.hex
+                          ? "Copied"
+                          : `${swatch.hex.toUpperCase()} (${swatch.percent.toFixed(1)}%)${selectedSource ? " [MERGE]" : isTarget ? " [TARGET]" : ""}`}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {mergeMode && (
+                <div
+                  className="flex flex-wrap items-end gap-2 rounded-[4px] border p-2.5"
+                  style={{
+                    backgroundColor: "var(--bg-elevated)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  <label className="block space-y-1 flex-1 min-w-[160px]">
+                    <span className="font-mono text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                      Merge Into Target Color
+                    </span>
+                    <select
+                      value={
+                        result.palette.some((s) => s.hex.toLowerCase() === mergeTarget.toLowerCase())
+                          ? result.palette.find((s) => s.hex.toLowerCase() === mergeTarget.toLowerCase())?.hex
+                          : "__custom__"
+                      }
+                      onChange={(e) => {
+                        if (e.target.value !== "__custom__") {
+                          setMergeTarget(e.target.value);
+                        }
+                      }}
+                      className="wb-input w-full font-mono text-xs min-h-[44px]"
+                    >
+                      {result.palette.map((s) => (
+                        <option key={s.hex} value={s.hex}>
+                          {s.hex.toUpperCase()} ({s.percent.toFixed(1)}%)
+                        </option>
+                      ))}
+                      <option value="__custom__">Custom HEX...</option>
+                    </select>
+                  </label>
+                  <label className="block space-y-1 w-[124px]">
+                    <span className="font-mono text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                      Target HEX
+                    </span>
+                    <input
+                      type="text"
+                      value={mergeTarget}
+                      onChange={(e) => setMergeTarget(e.target.value)}
+                      placeholder="#c81e1e"
+                      className="wb-input w-full font-mono text-xs min-h-[44px]"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    disabled={mergeBusy || mergeSources.length === 0}
+                    onClick={() => void handleMergePaletteColors()}
+                    className="wb-btn-primary text-xs min-h-[44px]"
+                  >
+                    {mergeBusy
+                      ? "Merging..."
+                      : `Merge ${mergeSources.length} Color${mergeSources.length === 1 ? "" : "s"}`}
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>

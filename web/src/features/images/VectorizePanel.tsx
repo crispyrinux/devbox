@@ -113,6 +113,7 @@ export function VectorizePanel() {
   const [colorPrecision, setColorPrecision] = useState<number>(6);
   const [filterSpeckle, setFilterSpeckle] = useState<number>(4);
   const [maxTraceDim, setMaxTraceDim] = useState<number>(1024);
+  const [groupByColor, setGroupByColor] = useState<boolean>(true);
 
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<VectorizeResponse | null>(null);
@@ -345,6 +346,7 @@ export function VectorizePanel() {
           colorPrecision,
           filterSpeckle,
           maxTraceDim,
+          groupByColor,
           sourceJobId,
           sourcePreprocessId,
         }
@@ -909,6 +911,18 @@ export function VectorizePanel() {
           </label>
         </div>
 
+        <label className="flex items-center gap-2 text-xs cursor-pointer min-h-[44px]">
+          <input
+            type="checkbox"
+            checked={groupByColor}
+            onChange={(e) => setGroupByColor(e.target.checked)}
+            className="h-4 w-4"
+          />
+          <span>
+            Group SVG paths by fill color (non-overlapping Cutout layers for CorelDRAW &amp; Figma)
+          </span>
+        </label>
+
         <div className="flex flex-wrap items-center justify-end gap-2">
           {preprocessResult && (
             <button
@@ -950,7 +964,11 @@ export function VectorizePanel() {
                 </div>
                 <div style={{ color: "var(--text-secondary)" }}>
                   {result.traced_width}x{result.traced_height} | {result.path_count}{" "}
-                  paths | {(result.byte_size / 1024).toFixed(1)} KB |{" "}
+                  paths
+                  {result.grouped_by_color && result.color_groups > 0
+                    ? ` | ${result.color_groups} color layers`
+                    : ""}{" "}
+                  | {(result.byte_size / 1024).toFixed(1)} KB |{" "}
                   {result.duration_ms} ms
                 </div>
               </div>

@@ -1058,6 +1058,7 @@ export async function preprocessImage(
     knockoutEdgeOnly: boolean;
     smoothRadius: number;
     quantizeColors: number | null;
+    paletteRemap?: Record<string, string>;
   }
 ): Promise<PreprocessResponse> {
   const form = new FormData();
@@ -1072,6 +1073,9 @@ export async function preprocessImage(
     "quantize_colors",
     opts.quantizeColors === null ? "off" : String(opts.quantizeColors)
   );
+  if (opts.paletteRemap && Object.keys(opts.paletteRemap).length > 0) {
+    form.append("palette_remap", JSON.stringify(opts.paletteRemap));
+  }
   if (opts.crop) {
     form.append("crop_x", String(opts.crop.x));
     form.append("crop_y", String(opts.crop.y));
@@ -1123,6 +1127,7 @@ export async function vectorizeImage(
     colorPrecision?: number;
     filterSpeckle?: number;
     maxTraceDim?: number;
+    groupByColor?: boolean;
     sourceJobId?: string;
     sourcePreprocessId?: string;
   }
@@ -1137,6 +1142,9 @@ export async function vectorizeImage(
   }
   if (opts.maxTraceDim !== undefined) {
     form.append("max_trace_dim", String(opts.maxTraceDim));
+  }
+  if (opts.groupByColor !== undefined) {
+    form.append("group_by_color", opts.groupByColor ? "true" : "false");
   }
   if (opts.sourcePreprocessId) {
     form.append("source_preprocess_id", opts.sourcePreprocessId);

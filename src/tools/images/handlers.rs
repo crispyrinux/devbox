@@ -23,8 +23,8 @@ use super::pixel_code::{
     generate_pixel_code, PixelCodeFormat, PixelCodeOptions, PixelCodeResponse, PixelResizeFilter,
 };
 use super::preprocess::{
-    parse_hex_rgb, preprocess_image_bytes, resolve_preprocess_download, save_preprocess_output,
-    CropRect, KnockoutMode, PreprocessOptions, PreprocessResponse,
+    parse_hex_rgb, parse_palette_remap_json, preprocess_image_bytes, resolve_preprocess_download,
+    save_preprocess_output, CropRect, KnockoutMode, PreprocessOptions, PreprocessResponse,
 };
 use super::process::{
     process_batch_with_limits, InputImage, OutputImageFormat, ProcessOptions, ProcessedItemReport,
@@ -414,6 +414,9 @@ pub async fn preprocess_image_handler(
                     opts.quantize_colors = Some(k);
                 }
             }
+            "palette_remap" => {
+                opts.palette_remap = parse_palette_remap_json(trimmed)?;
+            }
             _ => {}
         }
     }
@@ -467,6 +470,10 @@ pub async fn preprocess_image_handler(
         ));
     };
 
+    let knockout_mode = opts.knockout_mode;
+    let smooth_radius = opts.smooth_radius;
+    let quantize_colors = opts.quantize_colors;
+
     let filename_for_task = filename.clone();
     let (out, id, download_filename) = tokio::task::spawn_blocking(move || {
         let out = preprocess_image_bytes(&bytes, opts)?;
@@ -486,11 +493,12 @@ pub async fn preprocess_image_handler(
         source_height: out.source_height,
         output_width: out.output_width,
         output_height: out.output_height,
-        knockout_mode: opts.knockout_mode.as_str().to_string(),
+        knockout_mode: knockout_mode.as_str().to_string(),
         removed_bg_pixels: out.removed_bg_pixels,
         detected_bg_hex: out.detected_bg_hex,
-        smooth_radius: opts.smooth_radius,
-        quantize_colors: opts.quantize_colors,
+        smooth_radius,
+        quantize_colors,
+        remapped_pixels: out.remapped_pixels,
         palette: out.palette,
         byte_size: out.png_bytes.len(),
         duration_ms: out.duration_ms,
@@ -738,6 +746,9 @@ pub async fn vectorize_image_handler(
                     )
                 })?;
             }
+            "group_by_color" => {
+                opts.group_by_color = parse_bool_flag(trimmed);
+            }
             _ => {}
         }
     }
@@ -794,6 +805,8 @@ pub async fn vectorize_image_handler(
         traced_width: res.traced_width,
         traced_height: res.traced_height,
         path_count: res.path_count,
+        grouped_by_color: res.grouped_by_color,
+        color_groups: res.color_groups,
         byte_size: res.svg.len(),
         duration_ms: res.duration_ms,
         svg: res.svg,
