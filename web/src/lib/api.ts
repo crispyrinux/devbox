@@ -1054,6 +1054,7 @@ export async function preprocessImage(
     crop?: CropRect | null;
     knockoutMode: KnockoutMode;
     knockoutColor?: string;
+    fadeInkColor?: string;
     knockoutTolerance: number;
     knockoutEdgeOnly: boolean;
     smoothRadius: number;
@@ -1063,8 +1064,14 @@ export async function preprocessImage(
 ): Promise<PreprocessResponse> {
   const form = new FormData();
   form.append("knockout_mode", opts.knockoutMode);
-  if (opts.knockoutMode === "pick_color" && opts.knockoutColor) {
+  if (
+    (opts.knockoutMode === "pick_color" || opts.knockoutMode === "soft_alpha") &&
+    opts.knockoutColor
+  ) {
     form.append("knockout_color", opts.knockoutColor);
+  }
+  if (opts.knockoutMode === "soft_alpha" && opts.fadeInkColor) {
+    form.append("fade_ink_color", opts.fadeInkColor);
   }
   form.append("knockout_tolerance", String(opts.knockoutTolerance));
   form.append("knockout_edge_only", opts.knockoutEdgeOnly ? "true" : "false");

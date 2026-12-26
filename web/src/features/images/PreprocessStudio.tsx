@@ -73,6 +73,10 @@ export function PreprocessStudio({
 
   const [knockoutMode, setKnockoutMode] = useState<KnockoutMode>("auto_corners");
   const [knockoutColor, setKnockoutColor] = useState<string>("#121212");
+  const [softAutoBase, setSoftAutoBase] = useState<boolean>(false);
+  const [lockFadeInk, setLockFadeInk] = useState<boolean>(true);
+  const [fadeInkColor, setFadeInkColor] = useState<string>("#121212");
+  const [eyedropperTarget, setEyedropperTarget] = useState<"base" | "ink">("base");
   const [knockoutTolerance, setKnockoutTolerance] = useState<number>(18);
   const [knockoutEdgeOnly, setKnockoutEdgeOnly] = useState<boolean>(true);
   const [smoothRadius, setSmoothRadius] = useState<number>(1);
@@ -142,8 +146,17 @@ export function PreprocessStudio({
     if (stageTool === "eyedropper") {
       const hex = samplePixelHex(pt);
       if (hex) {
-        setKnockoutMode("pick_color");
-        setKnockoutColor(hex);
+        if (knockoutMode === "soft_alpha" && eyedropperTarget === "ink") {
+          setLockFadeInk(true);
+          setFadeInkColor(hex);
+        } else {
+          if (knockoutMode !== "soft_alpha") {
+            setKnockoutMode("pick_color");
+          } else {
+            setSoftAutoBase(false);
+          }
+          setKnockoutColor(hex);
+        }
       }
       return;
     }
@@ -232,11 +245,24 @@ export function PreprocessStudio({
         sourceJobId: sourceJobId ?? undefined,
         crop,
         knockoutMode,
-        knockoutColor: knockoutMode === "pick_color" ? knockoutColor : undefined,
+        knockoutColor:
+          knockoutMode === "pick_color" ||
+          (knockoutMode === "soft_alpha" && !softAutoBase)
+            ? knockoutColor
+            : undefined,
+        fadeInkColor:
+          knockoutMode === "soft_alpha" && lockFadeInk
+            ? fadeInkColor
+            : undefined,
         knockoutTolerance,
         knockoutEdgeOnly,
         smoothRadius,
-        quantizeColors: quantizeEnabled ? quantizeColors : null,
+        quantizeColors:
+          knockoutMode === "soft_alpha"
+            ? null
+            : quantizeEnabled
+              ? quantizeColors
+              : null,
       });
       onResultChange(res);
       setMergeSources([]);
@@ -570,14 +596,15 @@ export function PreprocessStudio({
               }}
             >
               <span className="block text-xs font-semibold">
-                Backdrop Knock-out
+                Backdrop Knock-out &amp; Fade Alpha
               </span>
-              <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="Backdrop knock-out mode">
+              <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4" role="group" aria-label="Backdrop knock-out mode">
                 {(
                   [
                     { id: "none", label: "Off" },
                     { id: "auto_corners", label: "Auto Corners" },
                     { id: "pick_color", label: "Pick Color" },
+                    { id: "soft_alpha", label: "Soft Fade Alpha" },
                   ] as const
                 ).map((opt) => {
                   const active = knockoutMode === opt.id;
@@ -586,7 +613,12 @@ export function PreprocessStudio({
                       key={opt.id}
                       type="button"
                       aria-pressed={active}
-                      onClick={() => setKnockoutMode(opt.id)}
+                      onClick={() => {
+                        setKnockoutMode(opt.id);
+                        if (opt.id === "soft_alpha" && knockoutTolerance > 25) {
+                          setKnockoutTolerance(12);
+                        }
+                      }}
                       className="min-h-[44px] rounded-[4px] border px-2 text-xs font-medium cursor-pointer"
                       style={
                         active
@@ -608,27 +640,109 @@ export function PreprocessStudio({
                 })}
               </div>
 
-              {knockoutMode === "pick_color" && (
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="color"
-                    aria-label="Knock-out color picker"
-                    value={/^#[0-9a-fA-F]{6}$/.test(knockoutColor) ? knockoutColor : "#121212"}
-                    onChange={(e) => setKnockoutColor(e.target.value)}
-                    className="h-[44px] w-12 cursor-pointer rounded-[4px] border p-1"
-                    style={{
-                      backgroundColor: "var(--bg-elevated)",
-                      borderColor: "var(--border-default)",
-                    }}
-                  />
-                  <input
-                    type="text"
-                    aria-label="Knock-out hex color"
-                    value={knockoutColor}
-                    onChange={(e) => setKnockoutColor(e.target.value)}
-                    placeholder="#121212"
-                    className="wb-input flex-1 min-w-[110px] font-mono text-xs min-h-[44px]"
-                  />
+              {(knockoutMode === "pick_color" || knockoutMode === "soft_alpha") && (
+                <div className="space-y-2.5">
+                  {knockoutMode === "soft_alpha" && (
+                    <label className="flex items-center gap-2 text-xs cursor-pointer min-h-[44px]">
+                      <input
+                        type="checkbox"
+                        checked={softAutoBase}
+                        onChange={(e) => setSoftAutoBase(e.target.checked)}
+                        className="h-4 w-4"
+                      />
+                      <span>Auto-detect base color to unmix from corners</span>
+                    </label>
+                  )}
+
+                  {(knockoutMode === "pick_color" || !softAutoBase) && (
+                    <div className="space-y-1">
+                      <span className="font-mono text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                        {knockoutMode === "soft_alpha"
+                          ? "Base Fabric Color to Turn Transparent"
+                          : "Backdrop Color to Remove"}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="color"
+                          aria-label="Knock-out color picker"
+                          value={/^#[0-9a-fA-F]{6}$/.test(knockoutColor) ? knockoutColor : "#121212"}
+                          onChange={(e) => setKnockoutColor(e.target.value)}
+                          className="h-[44px] w-12 cursor-pointer rounded-[4px] border p-1"
+                          style={{
+                            backgroundColor: "var(--bg-elevated)",
+                            borderColor: "var(--border-default)",
+                          }}
+                        />
+                        <input
+                          type="text"
+                          aria-label="Knock-out hex color"
+                          value={knockoutColor}
+                          onChange={(e) => setKnockoutColor(e.target.value)}
+                          placeholder="#c81e1e"
+                          className="wb-input flex-1 min-w-[110px] font-mono text-xs min-h-[44px]"
+                        />
+                        {knockoutMode === "soft_alpha" && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEyedropperTarget("base");
+                              setStageTool("eyedropper");
+                            }}
+                            className="wb-btn-secondary text-xs min-h-[44px]"
+                          >
+                            Pick Base
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {knockoutMode === "soft_alpha" && (
+                    <div className="space-y-2 pt-1 border-t" style={{ borderColor: "var(--border-subtle)" }}>
+                      <label className="flex items-center gap-2 text-xs cursor-pointer min-h-[44px]">
+                        <input
+                          type="checkbox"
+                          checked={lockFadeInk}
+                          onChange={(e) => setLockFadeInk(e.target.checked)}
+                          className="h-4 w-4"
+                        />
+                        <span>Lock single fade ink color (clean halo-free smoke/gradient)</span>
+                      </label>
+                      {lockFadeInk && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            type="color"
+                            aria-label="Fade ink color picker"
+                            value={/^#[0-9a-fA-F]{6}$/.test(fadeInkColor) ? fadeInkColor : "#121212"}
+                            onChange={(e) => setFadeInkColor(e.target.value)}
+                            className="h-[44px] w-12 cursor-pointer rounded-[4px] border p-1"
+                            style={{
+                              backgroundColor: "var(--bg-elevated)",
+                              borderColor: "var(--border-default)",
+                            }}
+                          />
+                          <input
+                            type="text"
+                            aria-label="Fade ink hex color"
+                            value={fadeInkColor}
+                            onChange={(e) => setFadeInkColor(e.target.value)}
+                            placeholder="#121212"
+                            className="wb-input flex-1 min-w-[110px] font-mono text-xs min-h-[44px]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEyedropperTarget("ink");
+                              setStageTool("eyedropper");
+                            }}
+                            className="wb-btn-secondary text-xs min-h-[44px]"
+                          >
+                            Pick Ink
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -636,7 +750,11 @@ export function PreprocessStudio({
                 <>
                   <label className="block space-y-1">
                     <span className="flex items-center justify-between text-xs font-mono tabular-nums">
-                      <span style={{ color: "var(--text-secondary)" }}>Color Tolerance</span>
+                      <span style={{ color: "var(--text-secondary)" }}>
+                        {knockoutMode === "soft_alpha"
+                          ? "Noise Deadzone (Fade Floor)"
+                          : "Color Tolerance"}
+                      </span>
                       <span>{knockoutTolerance}%</span>
                     </span>
                     <input
@@ -648,15 +766,17 @@ export function PreprocessStudio({
                       className="w-full min-h-[36px]"
                     />
                   </label>
-                  <label className="flex items-center gap-2 text-xs cursor-pointer min-h-[44px]">
-                    <input
-                      type="checkbox"
-                      checked={knockoutEdgeOnly}
-                      onChange={(e) => setKnockoutEdgeOnly(e.target.checked)}
-                      className="h-4 w-4"
-                    />
-                    <span>Edge flood-fill only (preserve dark shapes inside artwork)</span>
-                  </label>
+                  {knockoutMode !== "soft_alpha" && (
+                    <label className="flex items-center gap-2 text-xs cursor-pointer min-h-[44px]">
+                      <input
+                        type="checkbox"
+                        checked={knockoutEdgeOnly}
+                        onChange={(e) => setKnockoutEdgeOnly(e.target.checked)}
+                        className="h-4 w-4"
+                      />
+                      <span>Edge flood-fill only (preserve dark shapes inside artwork)</span>
+                    </label>
+                  )}
                 </>
               )}
             </div>
@@ -695,31 +815,46 @@ export function PreprocessStudio({
                 />
               </label>
 
-              <label className="flex items-center gap-2 text-xs cursor-pointer min-h-[44px]">
-                <input
-                  type="checkbox"
-                  checked={quantizeEnabled}
-                  onChange={(e) => setQuantizeEnabled(e.target.checked)}
-                  className="h-4 w-4"
-                />
-                <span>Quantize into solid color layers (K-Means)</span>
-              </label>
+              {knockoutMode === "soft_alpha" ? (
+                <p
+                  className="rounded-[4px] border p-2 text-xs"
+                  style={{
+                    backgroundColor: "var(--bg-elevated)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-secondary)",
+                  }}
+                >
+                  Soft Fade Alpha preserves smooth 0..255 transparency for smoky gradients and sublimation overlays. K-Means hard quantization is automatically bypassed so fades stay silky instead of banding.
+                </p>
+              ) : (
+                <>
+                  <label className="flex items-center gap-2 text-xs cursor-pointer min-h-[44px]">
+                    <input
+                      type="checkbox"
+                      checked={quantizeEnabled}
+                      onChange={(e) => setQuantizeEnabled(e.target.checked)}
+                      className="h-4 w-4"
+                    />
+                    <span>Quantize into solid color layers (K-Means)</span>
+                  </label>
 
-              {quantizeEnabled && (
-                <label className="block space-y-1">
-                  <span className="flex items-center justify-between text-xs font-mono tabular-nums">
-                    <span style={{ color: "var(--text-secondary)" }}>Target Solid Colors</span>
-                    <span>{quantizeColors} colors</span>
-                  </span>
-                  <input
-                    type="range"
-                    min={2}
-                    max={16}
-                    value={quantizeColors}
-                    onChange={(e) => setQuantizeColors(Number(e.target.value))}
-                    className="w-full min-h-[36px]"
-                  />
-                </label>
+                  {quantizeEnabled && (
+                    <label className="block space-y-1">
+                      <span className="flex items-center justify-between text-xs font-mono tabular-nums">
+                        <span style={{ color: "var(--text-secondary)" }}>Target Solid Colors</span>
+                        <span>{quantizeColors} colors</span>
+                      </span>
+                      <input
+                        type="range"
+                        min={2}
+                        max={16}
+                        value={quantizeColors}
+                        onChange={(e) => setQuantizeColors(Number(e.target.value))}
+                        className="w-full min-h-[36px]"
+                      />
+                    </label>
+                  )}
+                </>
               )}
             </div>
 
@@ -757,7 +892,9 @@ export function PreprocessStudio({
               <div style={{ color: "var(--text-secondary)" }}>
                 Source: {result.source_width}x{result.source_height}px
                 {result.detected_bg_hex
-                  ? ` | Knocked out ${result.removed_bg_pixels.toLocaleString()} px around ${result.detected_bg_hex}`
+                  ? result.knockout_mode === "soft_alpha"
+                    ? ` | Unmixed ${result.detected_bg_hex}${result.fade_ink_hex ? ` -> ${result.fade_ink_hex}` : ""} (${result.soft_alpha_pixels.toLocaleString()} fade px, ${result.removed_bg_pixels.toLocaleString()} clear px)`
+                    : ` | Knocked out ${result.removed_bg_pixels.toLocaleString()} px around ${result.detected_bg_hex}`
                   : ""}
                 {result.remapped_pixels > 0
                   ? ` | Merged ${result.remapped_pixels.toLocaleString()} px`

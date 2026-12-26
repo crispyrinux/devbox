@@ -3776,4 +3776,64 @@ async fn images_preprocess_crop_quantize_and_vectorize_chaining_work() {
     assert_eq!(vec_json["source_width"], 48);
     assert_eq!(vec_json["source_height"], 40);
     assert!(vec_json["svg"].as_str().unwrap_or("").contains("<svg"));
+
+    // Soft Fade Alpha (Color-to-Alpha) preserves smooth semi-transparent gradient pixels.
+    let mut fade_img = image::RgbImage::new(32, 16);
+    for y in 0..16 {
+        for x in 0..32 {
+            let t = 1.0 - (f64::from(x) / 31.0);
+            let r = (18.0 * t + 200.0 * (1.0 - t)).round() as u8;
+            let g = (18.0 * t + 30.0 * (1.0 - t)).round() as u8;
+            let b = (18.0 * t + 30.0 * (1.0 - t)).round() as u8;
+            fade_img.put_pixel(x, y, image::Rgb([r, g, b]));
+        }
+    }
+    let mut fade_cursor = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(fade_img)
+        .write_to(&mut fade_cursor, image::ImageFormat::Png)
+        .expect("encode fade png");
+    let fade_bytes = fade_cursor.into_inner();
+
+    let b_fade = "----DevBoxSoftAlphaFade";
+    let fade_body = build_multipart_images_body(
+        b_fade,
+        &[
+            ("knockout_mode", "soft_alpha"),
+            ("knockout_color", "#c81e1e"),
+            ("fade_ink_color", "#121212"),
+            ("knockout_tolerance", "10"),
+            ("smooth_radius", "0"),
+        ],
+        &[("fade_panel.png", &fade_bytes)],
+    );
+    let fade_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/tools/images/preprocess")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b_fade}"),
+                )
+                .body(Body::from(fade_body))
+                .expect("fade req"),
+        )
+        .await
+        .expect("fade resp");
+    assert_eq!(fade_resp.status(), StatusCode::OK);
+    let fade_json: Value = serde_json::from_slice(
+        &fade_resp
+            .into_body()
+            .collect()
+            .await
+            .expect("collect fade body")
+            .to_bytes(),
+    )
+    .expect("parse fade json");
+    assert_eq!(fade_json["knockout_mode"], "soft_alpha");
+    assert_eq!(fade_json["detected_bg_hex"], "#c81e1e");
+    assert_eq!(fade_json["fade_ink_hex"], "#121212");
+    assert!(fade_json["soft_alpha_pixels"].as_u64().unwrap_or(0) > 100);
+    assert!(fade_json["quantize_colors"].is_null());
 }

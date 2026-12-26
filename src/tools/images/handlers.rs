@@ -390,6 +390,7 @@ pub async fn preprocess_image_handler(
             }
             "knockout_mode" => opts.knockout_mode = KnockoutMode::from_form_str(trimmed)?,
             "knockout_color" => opts.knockout_rgb = Some(parse_hex_rgb(trimmed)?),
+            "fade_ink_color" => opts.fade_ink_rgb = Some(parse_hex_rgb(trimmed)?),
             "knockout_tolerance" => {
                 opts.knockout_tolerance = trimmed.parse::<u8>().map_err(|_| {
                     AppError::Validation("knockout_tolerance must be 0..=100.".to_string())
@@ -472,7 +473,11 @@ pub async fn preprocess_image_handler(
 
     let knockout_mode = opts.knockout_mode;
     let smooth_radius = opts.smooth_radius;
-    let quantize_colors = opts.quantize_colors;
+    let quantize_colors = if knockout_mode == KnockoutMode::SoftAlpha {
+        None
+    } else {
+        opts.quantize_colors
+    };
 
     let filename_for_task = filename.clone();
     let (out, id, download_filename) = tokio::task::spawn_blocking(move || {
@@ -495,7 +500,9 @@ pub async fn preprocess_image_handler(
         output_height: out.output_height,
         knockout_mode: knockout_mode.as_str().to_string(),
         removed_bg_pixels: out.removed_bg_pixels,
+        soft_alpha_pixels: out.soft_alpha_pixels,
         detected_bg_hex: out.detected_bg_hex,
+        fade_ink_hex: out.fade_ink_hex,
         smooth_radius,
         quantize_colors,
         remapped_pixels: out.remapped_pixels,

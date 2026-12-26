@@ -39,6 +39,7 @@ pub enum KnockoutMode {
     None,
     AutoCorners,
     PickColor,
+    SoftAlpha,
 }
 
 impl KnockoutMode {
@@ -47,8 +48,9 @@ impl KnockoutMode {
             "" | "none" | "off" => Ok(Self::None),
             "auto_corners" | "auto" | "corners" => Ok(Self::AutoCorners),
             "pick_color" | "pick" | "color" => Ok(Self::PickColor),
+            "soft_alpha" | "color_to_alpha" | "fade" => Ok(Self::SoftAlpha),
             other => Err(AppError::Validation(format!(
-                "unsupported knockout_mode '{other}'; expected none, auto_corners, or pick_color"
+                "unsupported knockout_mode '{other}'; expected none, auto_corners, pick_color, or soft_alpha"
             ))),
         }
     }
@@ -58,6 +60,7 @@ impl KnockoutMode {
             Self::None => "none",
             Self::AutoCorners => "auto_corners",
             Self::PickColor => "pick_color",
+            Self::SoftAlpha => "soft_alpha",
         }
     }
 }
@@ -73,6 +76,7 @@ pub struct PreprocessOptions {
     pub crop: Option<CropRect>,
     pub knockout_mode: KnockoutMode,
     pub knockout_rgb: Option<[u8; 3]>,
+    pub fade_ink_rgb: Option<[u8; 3]>,
     pub knockout_tolerance: u8,
     pub knockout_edge_only: bool,
     pub smooth_radius: u8,
@@ -86,6 +90,7 @@ impl Default for PreprocessOptions {
             crop: None,
             knockout_mode: KnockoutMode::None,
             knockout_rgb: None,
+            fade_ink_rgb: None,
             knockout_tolerance: 18,
             knockout_edge_only: true,
             smooth_radius: 1,
@@ -114,6 +119,16 @@ impl PreprocessOptions {
                 "knockout_color (#RRGGBB) is required when knockout_mode is pick_color."
                     .to_string(),
             ));
+        }
+        if self.knockout_mode == KnockoutMode::SoftAlpha {
+            if let (Some(base), Some(ink)) = (self.knockout_rgb, self.fade_ink_rgb) {
+                if base == ink {
+                    return Err(AppError::Validation(
+                        "fade_ink_color must differ from knockout_color when using soft_alpha mode."
+                            .to_string(),
+                    ));
+                }
+            }
         }
         if self.smooth_radius > MAX_SMOOTH_RADIUS {
             return Err(AppError::Validation(format!(
@@ -152,7 +167,9 @@ pub struct PreprocessResponse {
     pub output_height: u32,
     pub knockout_mode: String,
     pub removed_bg_pixels: u64,
+    pub soft_alpha_pixels: u64,
     pub detected_bg_hex: Option<String>,
+    pub fade_ink_hex: Option<String>,
     pub smooth_radius: u8,
     pub quantize_colors: Option<u8>,
     pub remapped_pixels: u64,
@@ -170,7 +187,9 @@ pub struct PreprocessOutput {
     pub output_width: u32,
     pub output_height: u32,
     pub removed_bg_pixels: u64,
+    pub soft_alpha_pixels: u64,
     pub detected_bg_hex: Option<String>,
+    pub fade_ink_hex: Option<String>,
     pub remapped_pixels: u64,
     pub palette: Vec<PaletteSwatch>,
     pub png_bytes: Vec<u8>,
@@ -297,55 +316,93 @@ pub fn preprocess_image_bytes(
 
     let mut rgba = working.to_rgba8();
 
-    let (removed_bg_pixels, detected_bg_hex) = match opts.knockout_mode {
-        KnockoutMode::None => (0, None),
-        KnockoutMode::AutoCorners => {
-            let seed = detect_corner_backdrop(&rgba);
-            let removed = apply_backdrop_knockout(
-                &mut rgba,
-                seed,
-                opts.knockout_tolerance,
-                opts.knockout_edge_only,
-            );
-            (removed, Some(format_rgb_hex(seed)))
+    let (
+        removed_bg_pixels,
+        soft_alpha_pixels,
+        detected_bg_hex,
+        fade_ink_hex,
+        mut palette,
+        remapped_pixels,
+    ) = if opts.knockout_mode == KnockoutMode::SoftAlpha {
+        // Median smooth runs before alpha unmixing so JPEG grain is cleaned without breaking smooth alpha ramps.
+        if opts.smooth_radius > 0 {
+            rgba = median_filter_rgba(&rgba, opts.smooth_radius);
         }
-        KnockoutMode::PickColor => {
-            let seed = opts.knockout_rgb.ok_or_else(|| {
-                AppError::Validation(
-                    "knockout_color (#RRGGBB) is required when knockout_mode is pick_color."
-                        .to_string(),
-                )
-            })?;
-            let removed = apply_backdrop_knockout(
-                &mut rgba,
-                seed,
-                opts.knockout_tolerance,
-                opts.knockout_edge_only,
-            );
-            (removed, Some(format_rgb_hex(seed)))
-        }
-    };
-
-    if opts.smooth_radius > 0 {
-        rgba = median_filter_rgba(&rgba, opts.smooth_radius);
-    }
-
-    let mut palette = match opts.quantize_colors {
-        Some(k) => quantize_rgba_kmeans(&mut rgba, k),
-        None => extract_dominant_palette(&rgba, 16),
-    };
-
-    let remapped_pixels = if opts.palette_remap.is_empty() {
-        0
+        let base = opts
+            .knockout_rgb
+            .unwrap_or_else(|| detect_corner_backdrop(&rgba));
+        let (removed, soft) =
+            apply_soft_color_to_alpha(&mut rgba, base, opts.fade_ink_rgb, opts.knockout_tolerance);
+        let remapped = if opts.palette_remap.is_empty() {
+            0
+        } else {
+            apply_palette_remap(&mut rgba, &opts.palette_remap, false)
+        };
+        let pal = extract_alpha_weighted_palette(&rgba, 16);
+        (
+            removed,
+            soft,
+            Some(format_rgb_hex(base)),
+            opts.fade_ink_rgb.map(format_rgb_hex),
+            pal,
+            remapped,
+        )
     } else {
-        let changed = apply_palette_remap(
-            &mut rgba,
-            &opts.palette_remap,
-            opts.quantize_colors.is_some(),
-        );
-        palette = extract_exact_or_dominant_palette(&rgba, 16);
-        changed
+        let (removed_bg_pixels, detected_bg_hex) = match opts.knockout_mode {
+            KnockoutMode::None | KnockoutMode::SoftAlpha => (0, None),
+            KnockoutMode::AutoCorners => {
+                let seed = detect_corner_backdrop(&rgba);
+                let removed = apply_backdrop_knockout(
+                    &mut rgba,
+                    seed,
+                    opts.knockout_tolerance,
+                    opts.knockout_edge_only,
+                );
+                (removed, Some(format_rgb_hex(seed)))
+            }
+            KnockoutMode::PickColor => {
+                let seed = opts.knockout_rgb.ok_or_else(|| {
+                    AppError::Validation(
+                        "knockout_color (#RRGGBB) is required when knockout_mode is pick_color."
+                            .to_string(),
+                    )
+                })?;
+                let removed = apply_backdrop_knockout(
+                    &mut rgba,
+                    seed,
+                    opts.knockout_tolerance,
+                    opts.knockout_edge_only,
+                );
+                (removed, Some(format_rgb_hex(seed)))
+            }
+        };
+
+        if opts.smooth_radius > 0 {
+            rgba = median_filter_rgba(&rgba, opts.smooth_radius);
+        }
+
+        let mut pal = match opts.quantize_colors {
+            Some(k) => quantize_rgba_kmeans(&mut rgba, k),
+            None => extract_dominant_palette(&rgba, 16),
+        };
+
+        let remapped = if opts.palette_remap.is_empty() {
+            0
+        } else {
+            let changed = apply_palette_remap(
+                &mut rgba,
+                &opts.palette_remap,
+                opts.quantize_colors.is_some(),
+            );
+            pal = extract_exact_or_dominant_palette(&rgba, 16);
+            changed
+        };
+
+        (removed_bg_pixels, 0, detected_bg_hex, None, pal, remapped)
     };
+
+    // Ensure palette is never mutated unnecessarily when SoftAlpha has no remap.
+    let _ = &mut palette;
 
     let (output_width, output_height) = rgba.dimensions();
     let mut png_cursor = Cursor::new(Vec::new());
@@ -361,7 +418,9 @@ pub fn preprocess_image_bytes(
         output_width,
         output_height,
         removed_bg_pixels,
+        soft_alpha_pixels,
         detected_bg_hex,
+        fade_ink_hex,
         remapped_pixels,
         palette,
         png_bytes: png_cursor.into_inner(),
@@ -834,6 +893,172 @@ fn extract_exact_or_dominant_palette(img: &RgbaImage, limit: usize) -> Vec<Palet
         .collect()
 }
 
+fn channel_min_alpha(p: f64, b: f64) -> f64 {
+    if p > b {
+        let span = 255.0 - b;
+        if span > 0.0 {
+            (p - b) / span
+        } else {
+            1.0
+        }
+    } else if p < b {
+        if b > 0.0 {
+            (b - p) / b
+        } else {
+            1.0
+        }
+    } else {
+        0.0
+    }
+}
+
+/// Converts a base color into smooth transparency (`0..=255` alpha) for ink fades and smoky edges.
+/// When `fade_ink` is set, projects pixels onto the `base -> ink` axis and emits clean uncontaminated ink RGB.
+fn apply_soft_color_to_alpha(
+    img: &mut RgbaImage,
+    base: [u8; 3],
+    fade_ink: Option<[u8; 3]>,
+    tolerance: u8,
+) -> (u64, u64) {
+    let br = f64::from(base[0]);
+    let bg = f64::from(base[1]);
+    let bb = f64::from(base[2]);
+    // Tolerance acts as a noise deadzone (0..45% of fade ramp) so JPEG ripples in the flat base become alpha=0.
+    let deadzone = (f64::from(tolerance) / 100.0) * 0.45;
+    let inv_span = (1.0 - deadzone).max(0.05);
+
+    let ink_vec = fade_ink.and_then(|ink| {
+        let dr = f64::from(ink[0]) - br;
+        let dg = f64::from(ink[1]) - bg;
+        let db = f64::from(ink[2]) - bb;
+        let denom = dr * dr + dg * dg + db * db;
+        if denom >= 1.0 {
+            Some((ink, dr, dg, db, denom))
+        } else {
+            None
+        }
+    });
+
+    let mut removed = 0_u64;
+    let mut soft_alpha = 0_u64;
+
+    for px in img.pixels_mut() {
+        let orig_a = px.0[3];
+        if orig_a == 0 {
+            continue;
+        }
+        let orig_a_norm = f64::from(orig_a) / 255.0;
+        let pr = f64::from(px.0[0]);
+        let pg = f64::from(px.0[1]);
+        let pb = f64::from(px.0[2]);
+
+        if let Some((ink, dr, dg, db, denom)) = ink_vec {
+            let t = (((pr - br) * dr + (pg - bg) * dg + (pb - bb) * db) / denom).clamp(0.0, 1.0);
+            if t <= deadzone {
+                *px = Rgba([0, 0, 0, 0]);
+                removed += 1;
+                continue;
+            }
+            let a = ((t - deadzone) / inv_span).clamp(0.0, 1.0);
+            let final_a = (a * orig_a_norm * 255.0).round().clamp(0.0, 255.0) as u8;
+            if final_a == 0 {
+                *px = Rgba([0, 0, 0, 0]);
+                removed += 1;
+            } else {
+                *px = Rgba([ink[0], ink[1], ink[2], final_a]);
+                if final_a < 255 {
+                    soft_alpha += 1;
+                }
+            }
+        } else {
+            let raw_a = channel_min_alpha(pr, br)
+                .max(channel_min_alpha(pg, bg))
+                .max(channel_min_alpha(pb, bb))
+                .clamp(0.0, 1.0);
+            if raw_a <= deadzone {
+                *px = Rgba([0, 0, 0, 0]);
+                removed += 1;
+                continue;
+            }
+            let a = ((raw_a - deadzone) / inv_span).clamp(0.0, 1.0);
+            let final_a = (a * orig_a_norm * 255.0).round().clamp(0.0, 255.0) as u8;
+            if final_a == 0 {
+                *px = Rgba([0, 0, 0, 0]);
+                removed += 1;
+            } else {
+                // Reconstruct unmixed foreground color so removed base tint never leaves a colored halo.
+                let ur = ((pr - (1.0 - raw_a) * br) / raw_a)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                let ug = ((pg - (1.0 - raw_a) * bg) / raw_a)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                let ub = ((pb - (1.0 - raw_a) * bb) / raw_a)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                *px = Rgba([ur, ug, ub, final_a]);
+                if final_a < 255 {
+                    soft_alpha += 1;
+                }
+            }
+        }
+    }
+
+    (removed, soft_alpha)
+}
+
+fn extract_alpha_weighted_palette(img: &RgbaImage, limit: usize) -> Vec<PaletteSwatch> {
+    let mut buckets: HashMap<u16, (u64, u64, u64, u64)> = HashMap::new();
+    let mut total_weight = 0_u64;
+
+    for px in img.pixels() {
+        let a = u64::from(px.0[3]);
+        if a < 16 {
+            continue;
+        }
+        total_weight += a;
+        let key = (u16::from(px.0[0] >> 4) << 8)
+            | (u16::from(px.0[1] >> 4) << 4)
+            | u16::from(px.0[2] >> 4);
+        let entry = buckets.entry(key).or_insert((0, 0, 0, 0));
+        entry.0 += a;
+        entry.1 += u64::from(px.0[0]) * a;
+        entry.2 += u64::from(px.0[1]) * a;
+        entry.3 += u64::from(px.0[2]) * a;
+    }
+
+    if total_weight == 0 {
+        return Vec::new();
+    }
+
+    let mut ranked: Vec<(u64, [u8; 3])> = buckets
+        .into_values()
+        .filter_map(|(w, sr, sg, sb)| {
+            Some((
+                w,
+                [
+                    sr.checked_div(w)? as u8,
+                    sg.checked_div(w)? as u8,
+                    sb.checked_div(w)? as u8,
+                ],
+            ))
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+
+    ranked
+        .into_iter()
+        .take(limit)
+        .map(|(w, rgb)| {
+            let pct = ((w as f64 / total_weight as f64) * 1000.0).round() / 10.0;
+            PaletteSwatch {
+                hex: format_rgb_hex(rgb),
+                percent: pct as f32,
+            }
+        })
+        .collect()
+}
+
 fn extract_dominant_palette(img: &RgbaImage, limit: usize) -> Vec<PaletteSwatch> {
     let mut buckets: HashMap<u16, (u64, u64, u64, u64)> = HashMap::new();
     let mut opaque_total = 0_u64;
@@ -959,6 +1184,7 @@ mod tests {
                 }),
                 knockout_mode: KnockoutMode::AutoCorners,
                 knockout_rgb: None,
+                fade_ink_rgb: None,
                 knockout_tolerance: 10,
                 knockout_edge_only: true,
                 smooth_radius: 0,
@@ -1011,6 +1237,7 @@ mod tests {
                 crop: None,
                 knockout_mode: KnockoutMode::None,
                 knockout_rgb: None,
+                fade_ink_rgb: None,
                 knockout_tolerance: 18,
                 knockout_edge_only: true,
                 smooth_radius: 1,
@@ -1084,6 +1311,7 @@ mod tests {
                 crop: None,
                 knockout_mode: KnockoutMode::None,
                 knockout_rgb: None,
+                fade_ink_rgb: None,
                 knockout_tolerance: 18,
                 knockout_edge_only: true,
                 smooth_radius: 0,
@@ -1097,5 +1325,95 @@ mod tests {
         assert_eq!(out.palette.len(), 2);
         assert_eq!(out.palette[0].hex, "#c81e1e");
         assert_eq!(out.palette[1].hex, "#141414");
+    }
+
+    #[test]
+    fn soft_alpha_extracts_smooth_black_to_red_fade_without_halo() {
+        // Horizontal linear gradient from solid black ink (#121212) on the left to flat jersey red (#c81e1e) on the right.
+        let mut img = RgbImage::new(64, 16);
+        let ink = [18_u8, 18, 18];
+        let base = [200_u8, 30, 30];
+        for y in 0..16 {
+            for x in 0..64 {
+                let t = 1.0 - (f64::from(x) / 63.0);
+                let r = (f64::from(ink[0]) * t + f64::from(base[0]) * (1.0 - t)).round() as u8;
+                let g = (f64::from(ink[1]) * t + f64::from(base[1]) * (1.0 - t)).round() as u8;
+                let b = (f64::from(ink[2]) * t + f64::from(base[2]) * (1.0 - t)).round() as u8;
+                img.put_pixel(x, y, Rgb([r, g, b]));
+            }
+        }
+        let png = encode_rgb_png(&img);
+        let out = preprocess_image_bytes(
+            &png,
+            PreprocessOptions {
+                crop: None,
+                knockout_mode: KnockoutMode::SoftAlpha,
+                knockout_rgb: Some(base),
+                fade_ink_rgb: Some(ink),
+                knockout_tolerance: 10,
+                knockout_edge_only: false,
+                smooth_radius: 0,
+                quantize_colors: Some(6),
+                palette_remap: Vec::new(),
+            },
+        )
+        .expect("soft alpha fade");
+
+        assert!(out.soft_alpha_pixels > 400);
+        assert!(out.removed_bg_pixels > 0);
+        assert_eq!(out.detected_bg_hex.as_deref(), Some("#c81e1e"));
+        assert_eq!(out.fade_ink_hex.as_deref(), Some("#121212"));
+
+        let decoded = image::load_from_memory(&out.png_bytes)
+            .expect("decode soft alpha")
+            .to_rgba8();
+        let left_px = decoded.get_pixel(0, 8).0;
+        let mid_px = decoded.get_pixel(31, 8).0;
+        let right_px = decoded.get_pixel(63, 8).0;
+
+        assert_eq!(left_px, [18, 18, 18, 255]);
+        assert_eq!([mid_px[0], mid_px[1], mid_px[2]], [18, 18, 18]);
+        assert!(mid_px[3] > 80 && mid_px[3] < 190);
+        assert_eq!(right_px[3], 0);
+    }
+
+    #[test]
+    fn soft_alpha_general_unmix_works_without_locked_ink_color() {
+        let mut img = RgbImage::new(32, 8);
+        let base = [200_u8, 30, 30];
+        for y in 0..8 {
+            for x in 0..32 {
+                let t = 1.0 - (f64::from(x) / 31.0);
+                // Blend black into red
+                let r = (f64::from(base[0]) * (1.0 - t)).round() as u8;
+                let g = (f64::from(base[1]) * (1.0 - t)).round() as u8;
+                let b = (f64::from(base[2]) * (1.0 - t)).round() as u8;
+                img.put_pixel(x, y, Rgb([r, g, b]));
+            }
+        }
+        let png = encode_rgb_png(&img);
+        let out = preprocess_image_bytes(
+            &png,
+            PreprocessOptions {
+                crop: None,
+                knockout_mode: KnockoutMode::SoftAlpha,
+                knockout_rgb: Some(base),
+                fade_ink_rgb: None,
+                knockout_tolerance: 5,
+                knockout_edge_only: false,
+                smooth_radius: 0,
+                quantize_colors: None,
+                palette_remap: Vec::new(),
+            },
+        )
+        .expect("general soft alpha");
+
+        assert!(out.soft_alpha_pixels > 100);
+        let decoded = image::load_from_memory(&out.png_bytes)
+            .expect("decode general")
+            .to_rgba8();
+        assert_eq!(decoded.get_pixel(0, 4).0[3], 255);
+        assert!(decoded.get_pixel(15, 4).0[3] > 80 && decoded.get_pixel(15, 4).0[3] < 190);
+        assert_eq!(decoded.get_pixel(31, 4).0[3], 0);
     }
 }

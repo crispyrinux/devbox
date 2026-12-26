@@ -931,7 +931,7 @@ export interface ImageCapabilities {
   ai_backend: string;
 }
 
-export type KnockoutMode = "none" | "auto_corners" | "pick_color";
+export type KnockoutMode = "none" | "auto_corners" | "pick_color" | "soft_alpha";
 
 export interface CropRect {
   x: number;
@@ -954,7 +954,9 @@ export interface PreprocessResponse {
   output_height: number;
   knockout_mode: KnockoutMode;
   removed_bg_pixels: number;
+  soft_alpha_pixels: number;
   detected_bg_hex: string | null;
+  fade_ink_hex: string | null;
   smooth_radius: number;
   quantize_colors: number | null;
   remapped_pixels: number;
