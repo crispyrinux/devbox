@@ -152,15 +152,6 @@ export function AiSettingsPage() {
 
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="text-lg font-semibold tracking-tight">
-          AI Layer Settings
-        </h1>
-        <p className="text-sm" style={{ color: "var(--text-secondary)" }}>
-          Configure an opt-in AI provider for upcoming structure-validated document workflows without embedding keys in SQLite.
-        </p>
-      </div>
-
       <div
         className="wb-panel p-4 text-sm flex flex-wrap items-center gap-2.5"
         style={{ color: "var(--text-secondary)" }}

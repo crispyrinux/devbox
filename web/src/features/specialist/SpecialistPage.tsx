@@ -22,14 +22,11 @@ import type {
   SpecialistCapabilities,
 } from "../../lib/types";
 
-type SpecialistSubTab = "evm" | "glb" | "ocr" | "markdown-qa";
+export type SpecialistSubTab = "evm" | "glb" | "ocr" | "markdown-qa";
 
-const SUB_TABS: Array<{ id: SpecialistSubTab; label: string }> = [
-  { id: "evm", label: "EVM Toolkit" },
-  { id: "glb", label: "GLB 3D Inspector" },
-  { id: "ocr", label: "Local OCR" },
-  { id: "markdown-qa", label: "Markdown Q&A" },
-];
+interface SpecialistPageProps {
+  activeSubTab?: SpecialistSubTab;
+}
 
 const SAMPLE_ERC20_CALLDATA =
   "0xa9059cbb0000000000000000000000005aaeb6053f3e94c9b9a09f33669435e7ef1beaed0000000000000000000000000000000000000000000000000de0b6b3a7640000";
@@ -104,8 +101,8 @@ function createMinimalDemoGlbFile(): File {
   });
 }
 
-export function SpecialistPage() {
-  const [subTab, setSubTab] = useState<SpecialistSubTab>("evm");
+export function SpecialistPage({ activeSubTab = "evm" }: SpecialistPageProps) {
+  const subTab = activeSubTab;
   const [caps, setCaps] = useState<SpecialistCapabilities | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -317,93 +314,45 @@ export function SpecialistPage() {
   }
 
   return (
-    <div className="space-y-6">
-      <header className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight">
-            Specialist Tools
-          </h1>
-          <p className="mt-1 text-sm" style={{ color: "var(--text-secondary)" }}>
-            Offline EVM unit/checksum/calldata utilities, pure-Rust GLB 3D asset
-            inspection, local Tesseract OCR, and opt-in AI Markdown Q&A.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
-          <span
-            className="rounded-[4px] border px-2.5 py-1"
-            style={{
-              backgroundColor: "var(--bg-elevated)",
-              borderColor: "var(--border-default)",
-              color: caps?.tesseract_available
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+        <span
+          className="border px-2.5 py-1"
+          style={{
+            backgroundColor: "var(--surface-card)",
+            borderColor: "var(--border-subtle)",
+            color: caps?.tesseract_available
+              ? "var(--status-ok)"
+              : "var(--text-secondary)",
+          }}
+        >
+          TESSERACT: {caps ? (caps.tesseract_available ? "READY" : "NOT INSTALLED") : "..."}
+        </span>
+        <span
+          className="border px-2.5 py-1"
+          style={{
+            backgroundColor: "var(--surface-card)",
+            borderColor: "var(--border-subtle)",
+            color: caps?.gltf_transform_available
+              ? "var(--status-ok)"
+              : "var(--text-secondary)",
+          }}
+        >
+          GLTF-TRANSFORM: {caps ? (caps.gltf_transform_available ? "READY" : "OPTIONAL") : "..."}
+        </span>
+        <span
+          className="border px-2.5 py-1"
+          style={{
+            backgroundColor: "var(--surface-card)",
+            borderColor: "var(--border-subtle)",
+            color:
+              caps && caps.ai_backend !== "none"
                 ? "var(--status-ok)"
                 : "var(--text-secondary)",
-            }}
-          >
-            TESSERACT: {caps ? (caps.tesseract_available ? "READY" : "NOT INSTALLED") : "..."}
-          </span>
-          <span
-            className="rounded-[4px] border px-2.5 py-1"
-            style={{
-              backgroundColor: "var(--bg-elevated)",
-              borderColor: "var(--border-default)",
-              color: caps?.gltf_transform_available
-                ? "var(--status-ok)"
-                : "var(--text-secondary)",
-            }}
-          >
-            GLTF-TRANSFORM: {caps ? (caps.gltf_transform_available ? "READY" : "OPTIONAL") : "..."}
-          </span>
-          <span
-            className="rounded-[4px] border px-2.5 py-1"
-            style={{
-              backgroundColor: "var(--bg-elevated)",
-              borderColor: "var(--border-default)",
-              color:
-                caps && caps.ai_backend !== "none"
-                  ? "var(--status-ok)"
-                  : "var(--text-secondary)",
-            }}
-          >
-            AI: {caps ? caps.ai_backend.toUpperCase() : "..."}
-          </span>
-        </div>
-      </header>
-
-      <div
-        role="tablist"
-        aria-label="Specialist workbench tools"
-        className="flex flex-wrap gap-2 border-b pb-3"
-        style={{ borderColor: "var(--border-subtle)" }}
-      >
-        {SUB_TABS.map((tab) => {
-          const active = subTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => setSubTab(tab.id)}
-              className="min-h-[44px] rounded-[4px] border px-4 py-2 text-sm font-medium cursor-pointer"
-              style={
-                active
-                  ? {
-                      backgroundColor: "var(--accent-primary)",
-                      borderColor: "var(--accent-primary)",
-                      color: "var(--accent-ink)",
-                    }
-                  : {
-                      backgroundColor: "var(--bg-elevated)",
-                      borderColor: "var(--border-default)",
-                      color: "var(--text-primary)",
-                    }
-              }
-            >
-              {tab.label}
-            </button>
-          );
-        })}
+          }}
+        >
+          AI: {caps ? caps.ai_backend.toUpperCase() : "..."}
+        </span>
       </div>
 
       {subTab === "evm" && (

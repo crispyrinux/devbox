@@ -118,9 +118,9 @@ export function SystemPage({ onOpenTool }: SystemPageProps) {
       <section className="wb-panel p-4 sm:p-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1">
-            <h1 className="text-lg font-semibold tracking-tight">
+            <h2 className="text-base font-semibold tracking-tight">
               Runtime &amp; Temp Storage
-            </h1>
+            </h2>
             <p className="text-sm" style={{ color: "var(--text-secondary)" }}>
               Bound strictly to{" "}
               <code className="font-mono">{status.bind}</code>. Saved inbox entries:{" "}

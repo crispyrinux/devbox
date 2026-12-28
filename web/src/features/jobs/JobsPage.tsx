@@ -175,15 +175,6 @@ export function JobsPage() {
 
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="text-lg font-semibold tracking-tight">
-          Async Job Queue
-        </h1>
-        <p className="text-sm" style={{ color: "var(--text-secondary)" }}>
-          Tracks long-running background tasks (up to 2 concurrent workers) with live SSE progress updates and cancellation.
-        </p>
-      </div>
-
       <form onSubmit={handleEnqueueDemo} className="wb-panel p-4 sm:p-5 space-y-4" noValidate>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>

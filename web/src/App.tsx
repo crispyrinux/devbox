@@ -1,170 +1,152 @@
 import { useCallback, useEffect, useState } from "react";
-import { TopBar, type ActiveView } from "./components/TopBar";
-import { AuthToolsPage, type AuthSubTab } from "./features/auth/AuthToolsPage";
+import { BlueprintShell } from "./components/BlueprintShell";
+import {
+  parseToolRouteFromLocation,
+  type ToolRouteId,
+} from "./components/navCatalog";
 import { AiSettingsPage } from "./features/ai/AiSettingsPage";
-import { CryptoEncodePage } from "./features/crypto/CryptoEncodePage";
-import { DevTextPage } from "./features/dev_text/DevTextPage";
+import { AuthToolsPage, type AuthSubTab } from "./features/auth/AuthToolsPage";
+import {
+  CryptoEncodePage,
+  type CryptoSubTab,
+} from "./features/crypto/CryptoEncodePage";
+import { DevTextPage, type TextSubTab } from "./features/dev_text/DevTextPage";
 import { DocsPage, type DocsSubTab } from "./features/docs/DocsPage";
-import { FileUtilsPage } from "./features/files/FileUtilsPage";
+import { FileUtilsPage, type FileTab } from "./features/files/FileUtilsPage";
+import { ImageToolsPage, type ImagesSubTab } from "./features/images/ImageToolsPage";
 import { InboxPage } from "./features/inbox/InboxPage";
-import { ImageToolsPage } from "./features/images/ImageToolsPage";
 import { JobsPage } from "./features/jobs/JobsPage";
 import { LogsPage } from "./features/logs/LogsPage";
-import { MediaPage } from "./features/media/MediaPage";
+import { MediaPage, type MediaSubTab } from "./features/media/MediaPage";
 import { NetworkPage, type NetworkSubTab } from "./features/network/NetworkPage";
-import { QrToolsPage } from "./features/qr/QrToolsPage";
-import { SpecialistPage } from "./features/specialist/SpecialistPage";
+import { QrToolsPage, type QrSubTab } from "./features/qr/QrToolsPage";
+import {
+  SpecialistPage,
+  type SpecialistSubTab,
+} from "./features/specialist/SpecialistPage";
+import { StyleguidePage } from "./features/styleguide/StyleguidePage";
 import { SystemPage } from "./features/system/SystemPage";
 import { useTheme } from "./hooks/useTheme";
 
-function parseHashState(): {
-  view: ActiveView;
-  networkTab: NetworkSubTab;
-  docsTab: DocsSubTab;
-  authTab: AuthSubTab;
-} {
-  if (typeof window === "undefined") {
-    return { view: "inbox", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
-  }
-  const hash = window.location.hash.replace(/^#/, "").toLowerCase();
-  if (hash === "crypto") return { view: "crypto", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
-  if (hash === "auth/certs") return { view: "auth", networkTab: "ports", docsTab: "pdf-docx", authTab: "certs" };
-  if (hash === "auth/keys") return { view: "auth", networkTab: "ports", docsTab: "pdf-docx", authTab: "keys" };
-  if (hash === "auth") return { view: "auth", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
-  if (hash === "qr") return { view: "qr", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
-  if (hash === "text") return { view: "text", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
-  if (hash === "images") return { view: "images", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
-  if (hash === "media") return { view: "media", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
-  if (hash === "docs/md-pdf") return { view: "docs", networkTab: "ports", docsTab: "md-pdf", authTab: "jwt" };
-  if (hash === "docs/markitdown") return { view: "docs", networkTab: "ports", docsTab: "markitdown", authTab: "jwt" };
-  if (hash === "docs/pdf-utils") return { view: "docs", networkTab: "ports", docsTab: "pdf-utils", authTab: "jwt" };
-  if (hash === "docs") return { view: "docs", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
-  if (hash === "files") return { view: "files", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
-  if (hash === "specialist") return { view: "specialist", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
-  if (hash === "network/lan-drop") return { view: "network", networkTab: "lan-drop", docsTab: "pdf-docx", authTab: "jwt" };
-  if (hash === "network") return { view: "network", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
-  if (hash === "jobs") return { view: "jobs", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
-  if (hash === "logs") return { view: "logs", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
-  if (hash === "ai") return { view: "ai", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
-  if (hash === "system") return { view: "system", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
-  return { view: "inbox", networkTab: "ports", docsTab: "pdf-docx", authTab: "jwt" };
-}
-
 export function App() {
-  const initial = parseHashState();
-  const [activeView, setActiveView] = useState<ActiveView>(initial.view);
-  const [networkTab, setNetworkTab] = useState<NetworkSubTab>(initial.networkTab);
-  const [docsTab, setDocsTab] = useState<DocsSubTab>(initial.docsTab);
-  const [authTab, setAuthTab] = useState<AuthSubTab>(initial.authTab);
+  const [activeRoute, setActiveRoute] = useState<ToolRouteId>(
+    parseToolRouteFromLocation
+  );
   const { theme, toggleTheme } = useTheme();
 
   useEffect(() => {
     function handleHashChange() {
-      const next = parseHashState();
-      setActiveView(next.view);
-      setNetworkTab(next.networkTab);
-      setDocsTab(next.docsTab);
-      setAuthTab(next.authTab);
+      setActiveRoute(parseToolRouteFromLocation());
     }
     window.addEventListener("hashchange", handleHashChange);
     return () => window.removeEventListener("hashchange", handleHashChange);
   }, []);
 
-  const selectView = useCallback((view: ActiveView, subHash?: string) => {
-    setActiveView(view);
-    if (view === "network") {
-      setNetworkTab(subHash === "lan-drop" ? "lan-drop" : "ports");
-    }
-    if (view === "docs") {
-      if (subHash === "md-pdf" || subHash === "markitdown" || subHash === "pdf-utils") {
-        setDocsTab(subHash);
-      } else {
-        setDocsTab("pdf-docx");
-      }
-    }
-    if (view === "auth") {
-      if (subHash === "password" || subHash === "certs" || subHash === "keys") {
-        setAuthTab(subHash);
-      } else {
-        setAuthTab("jwt");
-      }
-    }
+  const selectRoute = useCallback((route: ToolRouteId) => {
+    setActiveRoute(route);
     if (typeof window !== "undefined") {
-      const targetHash = subHash ? `#${view}/${subHash}` : `#${view}`;
-      if (window.location.hash !== targetHash) {
-        window.history.pushState(null, "", targetHash);
+      const targetHash = `#${route}`;
+      if (window.location.pathname !== "/" || window.location.hash !== targetHash) {
+        window.history.pushState(null, "", `/${targetHash}`);
       }
+      window.scrollTo({ top: 0, behavior: "auto" });
     }
   }, []);
 
   const handleOpenTool = useCallback(
     (toolId: string) => {
-      if (toolId === "hash-encoding") {
-        selectView("crypto");
-      } else if (toolId === "jwt-inspector") {
-        selectView("auth");
-      } else if (toolId === "cert-crypto") {
-        selectView("auth", "certs");
-      } else if (toolId === "qr") {
-        selectView("qr");
-      } else if (toolId === "formatters") {
-        selectView("text");
-      } else if (toolId === "image-tools") {
-        selectView("images");
-      } else if (toolId === "youtube-media") {
-        selectView("media");
-      } else if (toolId === "pdf-docx") {
-        selectView("docs");
-      } else if (toolId === "md-to-pdf") {
-        selectView("docs", "md-pdf");
-      } else if (toolId === "markitdown-rs") {
-        selectView("docs", "markitdown");
-      } else if (toolId === "pdf-utils") {
-        selectView("docs", "pdf-utils");
-      } else if (toolId === "file-utils") {
-        selectView("files");
-      } else if (toolId === "specialist") {
-        selectView("specialist");
-      } else if (toolId === "port-inspector") {
-        selectView("network", undefined);
-      } else if (toolId === "lan-drop") {
-        selectView("network", "lan-drop");
-      } else if (toolId === "ai-settings") {
-        selectView("ai");
-      } else {
-        selectView("inbox");
-      }
+      const routeMap: Record<string, ToolRouteId> = {
+        "hash-encoding": "crypto/hash",
+        "jwt-inspector": "auth/jwt",
+        "cert-crypto": "auth/certs",
+        qr: "qr/generate",
+        formatters: "text/structured",
+        "image-tools": "images/batch",
+        "youtube-media": "media/youtube",
+        "pdf-docx": "docs/pdf-docx",
+        "md-to-pdf": "docs/md-pdf",
+        "markitdown-rs": "docs/markitdown",
+        "pdf-utils": "docs/pdf-utils",
+        "file-utils": "files/duplicates",
+        specialist: "specialist/evm",
+        "port-inspector": "network/ports",
+        "lan-drop": "network/lan-drop",
+        "ai-settings": "ai",
+      };
+      selectRoute(routeMap[toolId] ?? "inbox");
     },
-    [selectView]
+    [selectRoute]
   );
 
-  return (
-    <div className="min-h-screen flex flex-col">
-      <TopBar
-        activeView={activeView}
-        onSelectView={selectView}
-        theme={theme}
-        onToggleTheme={toggleTheme}
-      />
+  function renderActiveTool() {
+    if (activeRoute === "inbox") return <InboxPage />;
+    if (activeRoute === "jobs") return <JobsPage />;
+    if (activeRoute === "logs") return <LogsPage />;
+    if (activeRoute === "ai") return <AiSettingsPage />;
+    if (activeRoute === "system") return <SystemPage onOpenTool={handleOpenTool} />;
+    if (activeRoute === "styleguide") {
+      return (
+        <StyleguidePage
+          theme={theme}
+          onToggleTheme={toggleTheme}
+          onBackToDashboard={() => selectRoute("inbox")}
+        />
+      );
+    }
 
-      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6">
-        {activeView === "inbox" && <InboxPage />}
-        {activeView === "crypto" && <CryptoEncodePage />}
-        {activeView === "auth" && <AuthToolsPage initialSubTab={authTab} />}
-        {activeView === "qr" && <QrToolsPage />}
-        {activeView === "text" && <DevTextPage />}
-        {activeView === "images" && <ImageToolsPage />}
-        {activeView === "media" && <MediaPage />}
-        {activeView === "docs" && <DocsPage initialSubTab={docsTab} />}
-        {activeView === "files" && <FileUtilsPage />}
-        {activeView === "specialist" && <SpecialistPage />}
-        {activeView === "network" && <NetworkPage initialSubTab={networkTab} />}
-        {activeView === "jobs" && <JobsPage />}
-        {activeView === "logs" && <LogsPage />}
-        {activeView === "ai" && <AiSettingsPage />}
-        {activeView === "system" && <SystemPage onOpenTool={handleOpenTool} />}
-      </main>
-    </div>
+    if (activeRoute.startsWith("crypto/")) {
+      const sub = activeRoute.slice("crypto/".length) as CryptoSubTab;
+      return <CryptoEncodePage activeSubTab={sub} />;
+    }
+    if (activeRoute.startsWith("auth/")) {
+      const sub = activeRoute.slice("auth/".length) as AuthSubTab;
+      return <AuthToolsPage activeSubTab={sub} />;
+    }
+    if (activeRoute.startsWith("text/")) {
+      const sub = activeRoute.slice("text/".length) as TextSubTab;
+      return <DevTextPage activeSubTab={sub} />;
+    }
+    if (activeRoute.startsWith("qr/")) {
+      const sub = activeRoute.slice("qr/".length) as QrSubTab;
+      return <QrToolsPage activeSubTab={sub} />;
+    }
+    if (activeRoute.startsWith("images/")) {
+      const sub = activeRoute.slice("images/".length) as ImagesSubTab;
+      return <ImageToolsPage activeSubTab={sub} />;
+    }
+    if (activeRoute.startsWith("media/")) {
+      const sub = activeRoute.slice("media/".length) as MediaSubTab;
+      return <MediaPage activeSubTab={sub} />;
+    }
+    if (activeRoute.startsWith("docs/")) {
+      const sub = activeRoute.slice("docs/".length) as DocsSubTab;
+      return <DocsPage activeSubTab={sub} />;
+    }
+    if (activeRoute.startsWith("files/")) {
+      const sub = activeRoute.slice("files/".length) as FileTab;
+      return <FileUtilsPage activeSubTab={sub} />;
+    }
+    if (activeRoute.startsWith("network/")) {
+      const sub = activeRoute.slice("network/".length) as NetworkSubTab;
+      return <NetworkPage activeSubTab={sub} />;
+    }
+    if (activeRoute.startsWith("specialist/")) {
+      const sub = activeRoute.slice("specialist/".length) as SpecialistSubTab;
+      return <SpecialistPage activeSubTab={sub} />;
+    }
+
+    return <InboxPage />;
+  }
+
+  return (
+    <BlueprintShell
+      activeRoute={activeRoute}
+      onSelectRoute={selectRoute}
+      theme={theme}
+      onToggleTheme={toggleTheme}
+    >
+      {renderActiveTool()}
+    </BlueprintShell>
   );
 }
 

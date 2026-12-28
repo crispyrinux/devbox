@@ -213,9 +213,9 @@ export function LogsPage() {
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-base font-semibold tracking-tight">
-                Live Activity &amp; Error Logs
-              </h1>
+              <h2 className="text-base font-semibold tracking-tight">
+                Live Stream Controls
+              </h2>
               <StatusTag
                 tone={liveEnabled ? (streamConnected ? "ok" : "accent") : "neutral"}
                 label={

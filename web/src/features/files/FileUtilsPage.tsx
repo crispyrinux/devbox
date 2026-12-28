@@ -16,13 +16,11 @@ import type {
   UndoBatchSummary,
 } from "../../lib/types";
 
-type FileTab = "duplicates" | "rename" | "disk";
+export type FileTab = "duplicates" | "rename" | "disk";
 
-const TABS: Array<{ id: FileTab; label: string }> = [
-  { id: "duplicates", label: "Duplicate Finder" },
-  { id: "rename", label: "Batch Rename" },
-  { id: "disk", label: "Disk Usage" },
-];
+interface FileUtilsPageProps {
+  activeSubTab?: FileTab;
+}
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -33,8 +31,8 @@ function formatBytes(bytes: number): string {
   return `${(mb / 1024).toFixed(2)} GB`;
 }
 
-export function FileUtilsPage() {
-  const [activeTab, setActiveTab] = useState<FileTab>("duplicates");
+export function FileUtilsPage({ activeSubTab = "duplicates" }: FileUtilsPageProps) {
+  const activeTab = activeSubTab;
   const [rootDir, setRootDir] = useState<string>("");
 
   // Duplicate Finder state
@@ -249,55 +247,6 @@ export function FileUtilsPage() {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 className="text-lg font-semibold tracking-tight">Local File Utilities</h1>
-          <p className="text-sm" style={{ color: "var(--text-secondary)" }}>
-            Find exact BLAKE3 duplicates with Recycle Bin safety, preview and undo batch renames, and analyze heavy folders locally.
-          </p>
-        </div>
-
-        <div
-          className="flex flex-wrap rounded-[4px] border p-1 gap-1"
-          style={{
-            backgroundColor: "var(--bg-elevated)",
-            borderColor: "var(--border-default)",
-          }}
-          role="tablist"
-          aria-label="Local file tools"
-        >
-          {TABS.map((tab) => {
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => {
-                  setActiveTab(tab.id);
-                  setError(null);
-                }}
-                className="min-h-[44px] rounded-[3px] px-3.5 text-sm font-medium cursor-pointer"
-                style={
-                  active
-                    ? {
-                        backgroundColor: "var(--accent-primary)",
-                        color: "var(--accent-ink)",
-                      }
-                    : {
-                        backgroundColor: "transparent",
-                        color: "var(--text-primary)",
-                      }
-                }
-              >
-                {tab.label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
       <section className="wb-panel p-4 sm:p-5 space-y-3">
         <div className="flex flex-wrap items-center gap-2">
           <StatusTag tone="ok" label="PATH GUARDRAIL ACTIVE" />
